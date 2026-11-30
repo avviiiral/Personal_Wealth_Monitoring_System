@@ -9,6 +9,8 @@ import requests
 from django.db import transaction
 from django.db.models import OuterRef, Q, Subquery
 
+from investments.services.amc_name_resolver import resolve_amc_name
+
 from mutual_funds.models import (
     AMFIMasterNAV,
     AMFIMasterScheme,
@@ -1222,6 +1224,10 @@ class AMFIService:
                         family=family,
                         scheme_code=record["scheme_code"],
                         scheme_name=record["scheme_name"],
+                        amc_name=(
+                            resolve_amc_name(record.get("scheme_name"))
+                            or (existing.amc_name if existing else None)
+                        ),
                         isin_growth=(
                             record["isin_growth"]
                             or (
@@ -1247,6 +1253,7 @@ class AMFIService:
                 unique_fields=["family", "scheme_code"],
                 update_fields=[
                     "scheme_name",
+                    "amc_name",
                     "isin_growth",
                     "isin_dividend",
                 ],
@@ -1341,11 +1348,21 @@ class AMFIService:
 
         scheme_records = list(schemes_by_code.values())
         nav_records = list(nav_records_by_key.values())
+        existing_amc_names = dict(
+            AMFIMasterScheme.objects.filter(
+                scheme_code__in=[record["scheme_code"] for record in scheme_records]
+            ).exclude(amc_name="").values_list("scheme_code", "amc_name")
+        )
 
         schemes = [
             AMFIMasterScheme(
                 scheme_code=record["scheme_code"],
                 scheme_name=record["scheme_name"],
+                amc_name=(
+                    resolve_amc_name(record.get("scheme_name"))
+                    or existing_amc_names.get(record["scheme_code"])
+                    or ""
+                ),
                 isin_growth=record["isin_growth"],
                 isin_dividend=record["isin_dividend"],
                 is_active=True,
@@ -1360,6 +1377,7 @@ class AMFIService:
             unique_fields=["scheme_code"],
             update_fields=[
                 "scheme_name",
+                "amc_name",
                 "isin_growth",
                 "isin_dividend",
                 "is_active",
@@ -1464,6 +1482,7 @@ class AMFIService:
                 family=family,
                 scheme_code=master.scheme_code,
                 scheme_name=master.scheme_name,
+                amc_name=master.amc_name,
                 isin_growth=master.isin_growth,
                 isin_dividend=master.isin_dividend,
             )
@@ -1475,7 +1494,7 @@ class AMFIService:
             batch_size=AMFIService.MASTER_SCHEME_BATCH_SIZE,
             update_conflicts=True,
             unique_fields=["family", "scheme_code"],
-            update_fields=["scheme_name", "isin_growth", "isin_dividend"],
+            update_fields=["scheme_name", "amc_name", "isin_growth", "isin_dividend"],
         )
 
         scheme_ids = dict(

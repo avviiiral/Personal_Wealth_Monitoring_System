@@ -345,6 +345,7 @@ class AMFIMasterScheme(models.Model):
 
     scheme_code = models.CharField(max_length=50, unique=True)
     scheme_name = models.CharField(max_length=300)
+    amc_name = models.CharField(max_length=200, blank=True, default="")
     isin_growth = models.CharField(max_length=30, blank=True, null=True)
     isin_dividend = models.CharField(max_length=30, blank=True, null=True)
     is_active = models.BooleanField(default=True)

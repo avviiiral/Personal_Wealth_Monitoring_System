@@ -212,8 +212,6 @@ class FilingMatchingTests(TestCase):
 
 class NSEFilingProviderTests(TestCase):
     def test_provider_builds_frozen_normalized_filing_without_mutation(self):
-        from unittest.mock import Mock
-
         published_at = timezone.now()
         payload = [{
             "symbol": "INFY",

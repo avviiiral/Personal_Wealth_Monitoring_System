@@ -52,6 +52,7 @@ All financial calculations run on the backend. The frontend formats and displays
 | Corporate Actions | NSE corporate-action monitoring, exposure matching, and user review that creates bonus, split or dividend transactions | `/corporate-actions` |
 | Portfolio News | Google News RSS monitoring and NSE/BSE filing ingestion, matched to holdings, scored by rules, with optional Web Push | `/portfolio-news` |
 | Watch List | Mutual fund (AMFI) and PMS (APMI) research universe, returns, benchmark comparison, personal watch list | `/watch-list` |
+| MF Intelligence | Category-level mutual fund analytics from CharlieAlpha data: scorecard, Quant Score, trailing and calendar-year returns, risk and rolling returns, portfolio and positioning, manager activity, benchmark comparison | `/mf-intelligence` |
 | AI Portfolio Chat | Optional Google Gemini chat over the user's own portfolio context | header panel, `/ai-chat` |
 | Settings | Account, password, tax settings, logs and audit history, user management, family management, manual prices | `/settings` |
 
@@ -70,6 +71,7 @@ Versions are taken from `backend/requirements.txt`, `frontend/package.json` and 
 | Database | SQLite (default, WAL mode) or PostgreSQL via `psycopg[binary]` | psycopg `>=3.2,<4`; PostgreSQL 16 in CI |
 | Data processing | pandas, numpy, openpyxl | 3.0.5, 2.4.6, 3.1.5 |
 | Market data | yfinance (with curl_cffi), requests | 1.5.2, 2.34.2 |
+| Mutual Fund Intelligence data | CharlieAlpha public MF API (`https://api.charliealpha.in/v1`), AMFI market-cap workbook | URLs in `pwms_config.json` → `mf_intelligence` |
 | News and filings | feedparser, beautifulsoup4, lxml | 6.0.11, 4.15.0, 6.1.3 |
 | Web Push | pywebpush | 2.5.0 |
 | WSGI / ASGI servers | waitress, uvicorn (installed; no server configuration is committed) | 3.0.2, 0.52.4 |
@@ -99,7 +101,7 @@ flowchart LR
         MW["Middleware: CORS, security, gzip, session, CSRF, auth, timing, per-user API cache"]
         API["DRF function-based views"]
         PERM["users.permissions: role and family scope"]
-        SVC["Domain services: holdings, tree, analytics, MIS, imports, news, corporate actions"]
+        SVC["Domain services: holdings, tree, analytics, MIS, imports, news, corporate actions, MF Intelligence"]
         SCHED["In-process scheduler threads"]
     end
 
@@ -108,7 +110,7 @@ flowchart LR
     AMFI["AMFI NAV and history"]
     NSE["NSE and BSE feeds"]
     GN["Google News RSS"]
-    OTHER["APMI, Tigzig MF API, NSE indices"]
+    OTHER["APMI, Tigzig MF API, NSE indices, CharlieAlpha MF API"]
     GEM["Google Gemini, optional"]
     WTS["Windows Task Scheduler, optional"]
 
@@ -157,6 +159,8 @@ Personal_Wealth_Monitoring_System/
 │   ├── filing_intelligence/      NSE/BSE filing ingestion and rule-based classification
 │   ├── portfolio_news/           News retrieval, matching, scoring, alerts, Web Push
 │   ├── watchlist/                MF/PMS research universe, performance, benchmarks
+│   ├── mf_intelligence/          MF category analytics: CharlieAlpha sync, AMFI cap list,
+│   │                             dashboard and scheme-detail payloads
 │   └── ai/                       Gemini portfolio chat and token-usage log
 ├── frontend/
 │   ├── angular.json, package.json, proxy.conf.json
@@ -171,6 +175,7 @@ Personal_Wealth_Monitoring_System/
 ├── scripts/windows/              Task Scheduler scripts for hourly market-price refresh
 ├── docs/                         Feature notes, audits and operations notes
 ├── .github/workflows/            backend-checks.yml, security-audit.yml
+├── commands.md                   Every runnable command, brief list and detailed reference
 ├── SETUP.md, SECURITY.md, SECURITY_HARDENING.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md
 └── License.md
 ```
@@ -197,6 +202,7 @@ Routes are mounted in `backend/config/urls.py`.
 | `watchlist` | `/api/watch-list/` | Products, filters, performance, benchmarks, watch list membership, refresh |
 | `filing_intelligence` | `/api/filings/` | Filing detail |
 | `corporate_actions` | `/api/corporate-actions/` | Actions, candidates, notifications, reconciliation decisions |
+| `mf_intelligence` | `/api/mf-intelligence/` | Category catalogue, category dashboard, scheme detail, sync start and status |
 
 Django admin is available at `/admin/` for registered models.
 
@@ -228,7 +234,7 @@ flowchart TD
 ### Configuration layers
 
 - **Secrets and deployment values** come from `backend/.env`, loaded by `python-dotenv` in `config/settings.py`.
-- **Non-secret business and provider settings** live in `backend/config/pwms_config.json`: market hours and timezone (`Asia/Kolkata`), news scoring weights and publisher tiers, benchmark sources, provider URLs and timeouts, scheduler intervals, logging limits, database defaults, security-resolver mappings and corporate-action settings. Set `PWMS_CONFIG_OVERRIDES` to a JSON object to override values for a deployment without editing the file.
+- **Non-secret business and provider settings** live in `backend/config/pwms_config.json`: market hours and timezone (`Asia/Kolkata`), news scoring weights and publisher tiers, benchmark sources, provider URLs and timeouts, scheduler intervals, logging limits, database defaults, security-resolver mappings, corporate-action settings and MF Intelligence API, rate-limit and auto-sync settings. Set `PWMS_CONFIG_OVERRIDES` to a JSON object to override values for a deployment without editing the file.
 
 ---
 
@@ -270,6 +276,7 @@ flowchart TD
 | `/downloads` | `DownloadsComponent` | Downloads |
 | `/liquid-position` | `LiquidPositionComponent` | Liquid Position |
 | `/watch-list` | `WatchListComponent` | Watch List |
+| `/mf-intelligence` | `MfIntelligenceComponent` | MF Intelligence |
 | `/analytics` | `AnalyticsComponent` | Planning → Analytics |
 | `/settings` | `SettingsComponent` | Settings |
 | `/ai-chat` | `AiChatComponent` | none; chat is normally opened from the header panel |
@@ -288,6 +295,7 @@ flowchart TD
 | `investments-api.service.ts` | `/api/investments/` |
 | `news-api.service.ts`, `ai-chat-api.service.ts` | `/api/ai/` |
 | `watch-list-api.service.ts` | `/api/watch-list/` |
+| `mf-intelligence-api.service.ts` | `/api/mf-intelligence/` |
 | `app/core/services/corporate-actions.service.ts` | `/api/corporate-actions/` |
 
 The `/api/mutual-funds/`, `/api/filings/`, `/api/market-data/` and the non-`wealth` `/api/analytics/` endpoints have no frontend consumer in the current code.
@@ -398,6 +406,18 @@ The `/downloads` page generates Excel workbooks in the browser with ExcelJS from
 - **Performance.** `PerformanceSnapshot` returns and `BenchmarkMasterPoint` series. Benchmarks are Nifty TRI indices (NSE Indices) and BSE 500 TRI (configured URL or file, with fallbacks in `pwms_config.json`).
 - **Watch list.** Each user maintains their own list (`WatchListEntry`) by toggling or bulk-adding products. Refreshing the universe and changing a product's benchmark require Admin or above.
 - See [backend/watchlist/BENCHMARKS.md](./backend/watchlist/BENCHMARKS.md) for benchmark source details.
+
+### Mutual Fund Intelligence
+
+The `/mf-intelligence` page shows category-level analytics for every mutual fund category in the CharlieAlpha catalogue. The data is market-wide reference data: the `mf_intelligence` tables have no owner or family columns, and every signed-in user sees the same figures.
+
+- **Data.** `sync_mf_intelligence` (or the page's sync button) downloads the category catalogue, scheme master, per-category risk/return metrics and medians, NAV history, portfolio disclosures, AUM history and benchmark series from the public CharlieAlpha API. It also loads the AMFI Large/Mid/Small cap list. If that list cannot be downloaded, an index-membership proxy is used and the page says so.
+- **Freshness.** NAV and benchmarks once per day, holdings when older than 7 days, AUM when older than 30 days; `--force` overrides. Requests are limited to 40 per 10 seconds.
+- **Page.** Plan (Regular/Direct), risk horizon (1Y, 3Y, 5Y, 10Y) and benchmark selectors. Tabs: Overview, Fund Scorecard, Quant Score, Performance, Calendar Year, Risk & Rolling, Portfolio, Positioning, Universe Table and Manager Activity. Clicking a fund row loads its scheme detail (`GET /api/mf-intelligence/schemes/<code>/`).
+- **Calculations.** Trailing and calendar-year returns are computed from stored NAV history (CAGR for one year and longer). Quant Score is a weighted percentile composite (returns 25%, Sortino 25%, rolling-return P25 20%, downside protection 20%, TER 10%; at least three components). Calmar = CAGR ÷ |max drawdown|.
+- **Permissions.** Any authenticated user can read. Starting a sync (`POST /api/mf-intelligence/sync/`) requires Admin or above. Each run is recorded in `MFSyncRun`, and only one sync runs per process at a time.
+- **Daily sync.** Off by default. Set `mf_intelligence.auto_sync_enabled` to `true` in `pwms_config.json` (or `PWMS_CONFIG_OVERRIDES`) to sync daily at `auto_sync_time` (05:30).
+- Further detail: [docs/MF_INTELLIGENCE.md](./docs/MF_INTELLIGENCE.md).
 
 ### AI Portfolio Chat
 
@@ -558,6 +578,7 @@ The diagram shows the main relationships only. See each app's `models.py` for fi
 | `portfolio_news` | `NewsArticle`, `NewsArticleSource`, `PortfolioNewsMatch`, `PortfolioNewsAlert`, `PushSubscription` |
 | `watchlist` | `InvestmentProduct`, `MutualFundProduct`, `PMSProduct`, `PerformanceSnapshot`, `BenchmarkMasterPoint`, `WatchListEntry`, `DiscoveryRun` |
 | `ai` | `GeminiUsageLog` |
+| `mf_intelligence` | `MFCategory`, `MFScheme`, `MFSchemeMetric`, `MFCategoryMedian`, `MFNavMonthly`, `MFHoldingSnapshot`, `MFHolding`, `MFAumHistory`, `MFBenchmark`, `MFBenchmarkMonthly`, `MFStockClassification`, `MFSyncRun` (market-wide reference data, no owner or family) |
 
 Enumerations defined in the models:
 
@@ -565,7 +586,7 @@ Enumerations defined in the models:
 - **Transaction types:** `BUY`, `SELL`, `SIP`, `DIVIDEND`, `INTEREST`, `DEPOSIT`, `WITHDRAWAL`, `BONUS`, `SPLIT`, `OTHER`.
 - **Mutual-fund transaction types:** `PURCHASE`, `SIP`, `REDEMPTION`, `DIVIDEND`.
 
-Financial records carry both an `owner` (the user who created them) and a `family` foreign key. Queries are scoped through `users.permissions.family_scope()`, and rows without a family are excluded by default.
+Financial records carry both an `owner` (the user who created them) and a `family` foreign key. Queries are scoped through `users.permissions.family_scope()`, and rows without a family are excluded by default. Shared reference data (AMFI master schemes and NAVs, Watch List products and benchmarks, MF Intelligence tables) is not family-scoped.
 
 ---
 
@@ -583,7 +604,7 @@ Financial records carry both an `owner` (the user who created them) and a `famil
 | --- | :-: | :-: | :-: | :-: |
 | Log in and view permitted portfolio data | Yes | Yes | Yes | Yes |
 | Edit own profile and password | Yes | Yes | Yes | Yes |
-| Change financial data: imports, transactions, manual prices, tax settings, MIS notes, Liquid Position, Standard Allocation, corporate-action decisions, watch-list refresh | No | Yes | Yes | Yes |
+| Change financial data: imports, transactions, manual prices, tax settings, MIS notes, Liquid Position, Standard Allocation, corporate-action decisions, watch-list refresh, MF Intelligence sync | No | Yes | Yes | Yes |
 | Delete all transactions for an asset name | No | No | Yes | Yes |
 | Create users | No | Viewer | Viewer, Admin | Any role |
 | Manage users (edit, activate, deactivate, delete, reset password) | No | Viewers | Admins, Viewers | Anyone |
@@ -718,6 +739,16 @@ All endpoints need an authenticated session unless marked "public". Methods list
 | POST | `products/<id>/toggle/`, `bulk-add/`, `bulk-remove/` | Any authenticated user (own list) |
 | POST | `refresh/` | Admin or above |
 
+**MF Intelligence (`/api/mf-intelligence/`)**
+
+| Method | Endpoint | Notes |
+| --- | --- | --- |
+| GET | `categories/` | Category groups with sync state and the latest sync run |
+| GET | `categories/<slug>/dashboard/` | `plan` (`Regular`/`Direct`), `horizon` (`1Y`, `3Y`, `5Y`, `10Y`; default `3Y`), `benchmark` |
+| GET | `schemes/<amfi_code>/` | Scheme detail; optional `benchmark` |
+| POST | `sync/` | Admin or above; body `category` (optional slug), `plan` (`Regular`, `Direct` or `Both`), `force`. Returns 202 and runs in a background thread |
+| GET | `sync/status/` | `running` flag and the latest `MFSyncRun` |
+
 **Corporate actions, filings and market data**
 
 | Method | Endpoint | Notes |
@@ -792,7 +823,7 @@ Outbound internet access is required for market data, AMFI, news and filing refr
 
 ## Installation and setup
 
-[SETUP.md](./SETUP.md) has a longer walkthrough. The steps below are the minimum needed to run PWMS locally.
+[SETUP.md](./SETUP.md) has a longer walkthrough, and [commands.md](./commands.md) lists every command you can run. The steps below are the minimum needed to run PWMS locally.
 
 ### 1. Clone
 
@@ -854,6 +885,7 @@ npm start
 3. Select the family in the header switcher if it is not already active.
 4. Download the standard transaction template from **Settings → Logs → Transaction Uploads**, fill it in, and import it from **Portfolio**.
 5. Create other users from **Settings → User Management** and add them to the family.
+6. Optional: load MF Intelligence data with `python manage.py sync_mf_intelligence --category multi-cap` (one category) or `python manage.py sync_mf_intelligence` (every category), or start a sync from the **MF Intelligence** page.
 
 ### Database setup and migrations
 
@@ -950,11 +982,14 @@ Schedulers start from `AppConfig.ready()`. `config/scheduler_guard.py` starts th
 | `MutualFundUnderlyingScheduler` | At start, then daily at 06:00 IST | Official MF portfolio disclosures | runserver, WSGI/ASGI |
 | `PortfolioNewsScheduler` | 10 seconds after start, then every `NEWS_MONITOR_INTERVAL` (180 seconds by default) | News monitor, then exchange filing ingestion | runserver, WSGI/ASGI |
 | Watch List refresh (`watchlist/apps.py`) | At start (benchmark history), then daily at 06:00 IST | Benchmark master and Watch List universe | runserver only (`RUN_MAIN=true`) |
-| Corporate-action daily scan (`corporate_actions/automation.py`) | Daily at `daily_run_time` (06:00), with catch-up if started later | `monitor_corporate_actions --source nse` | runserver only |
+| Corporate-action daily scan (`corporate_actions/automation.py`) | Daily at `daily_run_time` (06:00), with catch-up if started later | `monitor_corporate_actions --source nse` | runserver only (also under `--noreload`) |
+| `MFIntelligenceScheduler` | Daily at `mf_intelligence.auto_sync_time` (05:30) | MF Intelligence sync for `auto_sync_plans` and `auto_sync_categories` | runserver, WSGI/ASGI, only when `mf_intelligence.auto_sync_enabled` is `true` (default `false`) |
 
-`run_scheduled_refresh` runs `update_market_prices` and `refresh_mis_reference_prices`, then `sync_sip_installments` and `execute_sips` for each active user, then `refresh_security_master --apply`, `monitor_portfolio_news` and `monitor_corporate_actions`. A failing step does not stop the rest. Pass `--skip <command>` to omit a step.
+Under `runserver --noreload` the autoreloader variable `RUN_MAIN` is not set, so only the corporate-action scan starts.
 
-On PostgreSQL, `update_market_prices`, `run_scheduled_refresh` and the market-price scheduler share an advisory lock (`pwms_refresh_pipeline`) so that several processes do not run the same refresh at once. On SQLite the lock does nothing, and background writers share a process-level `RLock`.
+`run_scheduled_refresh` runs these steps in order: `update_market_prices`, `refresh_mis_reference_prices`, `sync_owned_amfi_navs` (latest master NAVs into each active user's schemes), `sync_sip_installments` and `execute_sips` for each active user, `refresh_watchlist_universe`, `refresh_watchlist_performance`, `refresh_security_master --apply`, `monitor_portfolio_news` and `monitor_corporate_actions`. A failing step does not stop the rest. Pass `--skip <step>` (repeatable) with any of those step names to omit it.
+
+On PostgreSQL, `update_market_prices`, `run_scheduled_refresh` and the market-price scheduler share an advisory lock (`pwms_refresh_pipeline`), and the Investment AMFI scheduler uses its own lock (`pwms_investment_amfi_refresh`), so that several processes do not run the same refresh at once. A process that cannot get the lock skips the run without output. On SQLite the locks do nothing, and background writers share a process-level `RLock`. The MF Intelligence sync uses an in-process lock only.
 
 ### Windows Task Scheduler (optional)
 
@@ -971,26 +1006,30 @@ See [scripts/windows/README.md](./scripts/windows/README.md).
 
 ### Management commands
 
-Run from `backend/` with the virtual environment active. Use `python manage.py <command> --help` for options.
+Run from `backend/` with the virtual environment active. Use `python manage.py <command> --help` for options. [commands.md](./commands.md) lists every command with a short description, then explains each one in detail.
 
 | App | Command | Purpose |
 | --- | --- | --- |
 | `market_data` | `run_scheduled_refresh` | Daily refresh pipeline (see above) |
-| `market_data` | `update_market_prices` | Listed-asset price refresh (`--user-id` optional) |
+| `market_data` | `update_market_prices` | Stock, ETF, bond and SGB price refresh (`--user-id` optional); mutual-fund NAVs are not included |
 | `market_data` | `refresh_mis_reference_prices` | MIS Notes reference prices |
 | `market_data` | `refresh_security_metrics` | Yahoo Finance valuation metrics |
-| `market_data` | `fetch_market_data`, `refresh_market_data` | Yahoo Finance history and refresh helpers |
-| `investments` | `import_transactions` | Import a workbook (`--file`, plus `--username`, `--user-id` or `--all-users`) |
+| `market_data` | `fetch_market_data`, `refresh_market_data` | Yahoo Finance history for one asset (`--symbol` and `--asset-id` required) and a one-year refresh of all stocks and ETFs |
+| `investments` | `import_transactions` | Import a workbook into the user's active family (`--file`, plus exactly one of `--username`, `--user-id` or `--all-users`) |
 | `investments` | `refresh_security_master`, `link_security_master`, `load_security_master_data` | Security Master maintenance; report only unless `--apply` |
-| `investments` | `import_amfi_cap_classification` | Market-cap classification from an AMFI `.xlsx` |
-| `investments` | `discover_security_identities`, `repair_asset_identity`, `refresh_underlying_metadata`, `backfill_price_history` | Identity and data repair utilities |
-| `portfolio` | `rebuild_holdings` | Rebuild holdings (`--user-id`, `--asset-id`) |
-| `portfolio` | `audit_portfolio_xirr` | XIRR diagnostics |
+| `investments` | `import_amfi_cap_classification` | Market-cap classification from an AMFI `.xlsx` (`--file` required; report only unless `--apply`) |
+| `investments` | `discover_security_identities`, `refresh_underlying_metadata`, `backfill_price_history` | Identity and data repair utilities |
+| `investments` | `repair_asset_identity` | Deletes Excel-imported transactions and re-imports `backend/data/transactions.xlsx`; back up first |
+| `investments` | `pwms_reset_database` | PostgreSQL only: empties every table except `django_migrations`, including all users (`--dry-run`, `--check-only`, `--confirm`, `--noinput`); typed confirmation `RESET PWMS DATA` unless `--confirm` |
+| `portfolio` | `rebuild_holdings` | Rebuild holdings (`--user-id` or `--asset-id` required) |
+| `portfolio` | `audit_portfolio_xirr` | XIRR diagnostics (`--family-id` and `--sub-class` required) |
 | `mutual_funds` | `refresh_amfi_master`, `refresh_investment_amfi`, `fetch_amfi_nav` | AMFI master and NAV import (`fetch_amfi_nav --from-date YYYY-MM-DD --to-date YYYY-MM-DD` for history) |
-| `mutual_funds` | `sync_sip_installments`, `execute_sips` | SIP installment generation and execution (`--user-id`) |
+| `mutual_funds` | `sync_sip_installments`, `execute_sips` | SIP installment generation and execution (`--user-id` required) |
 | `mutual_funds` | `rebuild_mf_holdings`, `recalculate_mf_transactions`, `import_mf_nav`, `resolve_amfi_scheme`, `fetch_mf_underlying` | MF maintenance |
-| `corporate_actions` | `monitor_corporate_actions` | `--source nse|feed|filings|both`, `--hours`, `--since`, `--until`, `--dry-run`, `--report-json` |
-| `filing_intelligence` | `ingest_exchange_filings` | `--exchange nse|bse` (repeatable), `--hours`, `--dry-run` |
+| `mf_intelligence` | `sync_mf_intelligence` | CharlieAlpha sync (`--category`, `--plan Regular\|Direct\|Both`, `--force`, `--limit`, `--workers`, `--skip-nav`, `--skip-holdings`, `--skip-aum`, `--skip-benchmarks`, `--skip-cap-list`) |
+| `mf_intelligence` | `import_mf_cap_classification` | AMFI Large/Mid/Small cap list for MF Intelligence (downloads, or `--file`; `--force`) |
+| `corporate_actions` | `monitor_corporate_actions` | `--source nse\|feed\|filings\|both` (default `nse`), `--hours`, `--since`, `--until`, `--dry-run`, `--report-json` (dry run only) |
+| `filing_intelligence` | `ingest_exchange_filings` | `--exchange nse\|bse` (repeatable; default both), `--hours` (default 24), `--dry-run` |
 | `filing_intelligence` | `diagnose_corporate_filings` | Read-only filing coverage diagnostics |
 | `portfolio_news` | `monitor_portfolio_news` | One news pass (`--loop` to repeat) |
 | `portfolio_news` | `generate_web_push_keys` | Generate a VAPID key pair |
@@ -1001,7 +1040,7 @@ Run from `backend/` with the virtual environment active. Use `python manage.py <
 
 ## Running tests
 
-Backend tests use Django's test runner, with `test*.py` modules in each app. `pytest` is not listed in `requirements.txt`.
+Backend tests use Django's test runner, with `test*.py` modules in each app (`mf_intelligence` keeps its tests in a `tests/` package). `pytest` is not listed in `requirements.txt` and the repository has no pytest configuration, so use `manage.py test`.
 
 ```bash
 cd backend
@@ -1009,6 +1048,7 @@ python manage.py check
 python manage.py makemigrations --check --dry-run
 python manage.py test
 python manage.py test users portfolio.test_mis_report -v 2   # selected modules
+python manage.py test mf_intelligence                         # one app
 ```
 
 PowerShell uses the same commands. CI sets `DEBUG=True`, a placeholder `SECRET_KEY` and `ALLOWED_HOSTS=localhost,127.0.0.1,testserver`, and runs the suite against SQLite and PostgreSQL 16.
@@ -1018,13 +1058,13 @@ Frontend:
 ```bash
 cd frontend
 npm run build                  # production build
-npm run test -- --watch=false  # Vitest unit tests (app, analytics, portfolio, watch-list specs)
+npm run test -- --watch=false  # Vitest unit tests (app, analytics, portfolio, watch-list, mf-intelligence specs)
 ```
 
 CI workflows:
 
-- `.github/workflows/backend-checks.yml`: Django check, migration check and tests on SQLite and PostgreSQL; Angular build and unit tests (Python 3.12, Node 22).
-- `.github/workflows/security-audit.yml`: `pip-audit -r backend/requirements.txt` and `npm audit --audit-level=high`. Runs on pushes, pull requests, every Monday and on demand.
+- `.github/workflows/backend-checks.yml`: Django check, migration check and tests on SQLite and PostgreSQL; Angular build and unit tests (Python 3.12, Node 22). Runs on pull requests and on pushes to `main`, `feature/**`, `fix/**`, `audit/**` and `hardening/**` that change `backend/`, `frontend/` or the workflow.
+- `.github/workflows/security-audit.yml`: `pip-audit -r backend/requirements.txt` and `npm audit --omit=dev --audit-level=high` (production npm dependencies only). Runs on pull requests, on pushes to `main`, `feature/**`, `fix/**` and `hardening/**`, every Monday at 05:23 UTC and on demand.
 
 ---
 
@@ -1042,7 +1082,7 @@ The committed configuration does not include a complete production deployment. V
 - `waitress` and `uvicorn` are installed by `requirements.txt`, and `config/wsgi.py` and `config/asgi.py` exist. The repository contains no server start script, reverse-proxy configuration or service definition.
 - `SECURE_PROXY_SSL_HEADER` trusts `X-Forwarded-Proto`. Run Django only behind a proxy that overwrites this header.
 - Django admin needs static files: set up `python manage.py collectstatic` (`STATIC_ROOT` is `backend/staticfiles`) and serve that directory.
-- Every server process starts its own scheduler threads. With several worker processes, each runs the schedulers; PostgreSQL advisory locks protect only the market-price refresh pipeline. The Watch List refresh and the daily corporate-action scan do not start outside `runserver`. Run `run_scheduled_refresh`, `refresh_watchlist` and `monitor_corporate_actions` from an external scheduler when you are not using `runserver`.
+- Every server process starts its own scheduler threads. With several worker processes, each runs the schedulers. PostgreSQL advisory locks protect only the market-price refresh pipeline and the investment AMFI refresh. The MF Intelligence sync lock is per process, so with `auto_sync_enabled` every process runs its own daily sync. The Watch List refresh and the daily corporate-action scan do not start outside `runserver`. Run `run_scheduled_refresh`, `refresh_watchlist` and `monitor_corporate_actions` from an external scheduler when you are not using `runserver`.
 - The API response cache defaults to per-process `LocMemCache`. Set `CACHE_BACKEND` to a shared backend for multi-process deployments.
 - `frontend/src/server.ts`, `main.server.ts` and `app.routes.server.ts` exist, but `angular.json` does not enable server-side rendering. The build produces only browser output, so the `serve:ssr:frontend` script has no server bundle to run.
 - Web Push needs HTTPS outside `localhost`.
@@ -1067,6 +1107,9 @@ Use the [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howt
 | Liquid Position shows zero market values | Family Member labels in transactions must be `DAJ` or `DJT`, and the sub class must contain "liquid" or "arbitrage" with a mutual-fund asset class. |
 | Values look stale for a few seconds after an edit | The per-user API cache holds selected GET responses for 20 seconds. |
 | Slow pages | Check the `X-PWMS-Request-Time-Ms` and `X-PWMS-DB-Queries` response headers and the slow-request warnings in the application log. |
+| MF Intelligence page shows no data | No sync has run yet. Run `python manage.py sync_mf_intelligence --category <slug>` (the page shows the exact command for the selected category), or start a sync from the page as Admin or above. |
+| MF Intelligence sync ends as `partial` | Some API calls failed. The errors are stored on the `MFSyncRun` row and the first 20 are printed by the command; re-run the sync. Log lines are in `backend/logs/application.log`. |
+| Market-cap split on MF Intelligence says it uses an index proxy | The AMFI workbook could not be downloaded. Run `python manage.py import_mf_cap_classification --file <AverageMarketCapitalization...xlsx>` with a manually downloaded copy. |
 
 ---
 
@@ -1075,7 +1118,7 @@ Use the [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howt
 - Authorization is enforced on the server for every request. The frontend `RbacService` only hides controls.
 - `.env`, `*.sqlite3`, logs and secret files are git-ignored. Only `backend/.env.example` is committed. Keep `WEB_PUSH_VAPID_PRIVATE_KEY`, `SECRET_KEY`, database passwords and `GEMINI_API_KEY` server-side.
 - With `DEBUG=False`, secure cookies and the HTTPS redirect are on by default. `X-Frame-Options: DENY`, `nosniff`, `Cross-Origin-Opener-Policy: same-origin` and a configurable Referrer-Policy are always set. HSTS is off until `SECURE_HSTS_SECONDS` is set.
-- Data sent to third parties: ticker symbols to Yahoo Finance; holding names and identifiers as Google News search queries; scheme codes to the Tigzig MF API; APMI investment-approach IDs; NSE symbols to NSE. AMFI files are downloaded with no user data. The Gemini chat sends the requesting user's portfolio context to Google, and only when a key is configured and the user sends a message.
+- Data sent to third parties: ticker symbols to Yahoo Finance; holding names and identifiers as Google News search queries; scheme codes to the Tigzig MF API; APMI investment-approach IDs; NSE symbols to NSE. MF Intelligence calls CharlieAlpha with category slugs, AMFI scheme codes and benchmark slugs only, so no portfolio data is sent. AMFI files are downloaded with no user data. The Gemini chat sends the requesting user's portfolio context to Google, and only when a key is configured and the user sends a message.
 - `/api/health/` and `/api/market-data/stocks/search/` are reachable without logging in. The search endpoint forwards the query to Yahoo Finance.
 - `/api/auth/login/` is CSRF-exempt by design. No login rate limiting or account lockout is implemented in the code.
 - Dependency audits run in `security-audit.yml`. See [SECURITY.md](./SECURITY.md) for reporting vulnerabilities and [SECURITY_HARDENING.md](./SECURITY_HARDENING.md) for hardening notes.
@@ -1087,7 +1130,8 @@ Use the [Django deployment checklist](https://docs.djangoproject.com/en/5.2/howt
 - **Single-process background design.** Schedulers are daemon threads inside the web process. Multi-worker deployments need care (see [Build and deployment](#build-and-deployment)).
 - **SQLite by default.** Suitable for a single household. No automated backup is included.
 - **Liquid Position member columns are fixed** to `DAJ` and `DJT` in `LiquidPositionService`.
-- **External data sources** (Yahoo Finance, AMFI, NSE, BSE, APMI, Tigzig, Google News) can be delayed, change format or block requests. Missing values are left unavailable rather than estimated.
+- **External data sources** (Yahoo Finance, AMFI, NSE, BSE, APMI, Tigzig, CharlieAlpha, Google News) can be delayed, change format or block requests. Missing values are left unavailable rather than estimated.
+- **MF Intelligence** shows only what the CharlieAlpha API provides. EDGE score, P/E, P/B, turnover, exit load, fund manager and price-return attribution are not shown. Daily auto-sync is off by default.
 - **BSE filings** need an authorised feed URL. The configured NSE providers use public endpoints and do not bypass access controls.
 - **Portfolio News is rule-based.** Classification and scoring use keywords and configured weights, not semantic understanding.
 - **Capital Gain Report** in Downloads is indicative and calculated in the browser.

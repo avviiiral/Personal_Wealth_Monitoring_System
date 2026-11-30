@@ -7,7 +7,7 @@ This checklist separates source-controlled safeguards from checks that must be p
 Run from the deployed backend directory in an elevated PowerShell session only if that is how the service is normally operated. Do not print or paste secret values.
 
 ```powershell
-cd D:\001_PWMS_PROJECT\Personal_Wealth_Monitoring_System\backend
+cd <path-to-repository>\backend
 
 python manage.py check
 python manage.py check --deploy
@@ -62,14 +62,16 @@ These tests are a baseline, not proof of parity across every dashboard/report. B
 
 ## 5. Scheduler ownership and duplicate-run prevention
 
-The market-price refresh uses a PostgreSQL advisory lock. The investment-linked AMFI refresh now uses its own PostgreSQL advisory lock around the entire refresh and per-user NAV sync, preventing overlapping refreshes across processes sharing the same PostgreSQL database. SQLite keeps the helper's existing no-op behavior for local development.
+The market-price refresh (`update_market_prices`, `run_scheduled_refresh` and the in-process market-price scheduler) uses the PostgreSQL advisory lock `pwms_refresh_pipeline`. The investment-linked AMFI refresh uses its own lock, `pwms_investment_amfi_refresh`, around the entire refresh and per-user NAV sync, preventing overlapping refreshes across processes sharing the same PostgreSQL database. A process that cannot take the lock skips that run. SQLite keeps the helper's existing no-op behavior for local development.
+
+The daily refresh scheduler runs `run_scheduled_refresh`, so it shares `pwms_refresh_pipeline`. Other schedulers have no cross-process lock: MIS reference prices, security metrics, Security Master workbook, MF underlying disclosures, Portfolio News and filings, and the optional MF Intelligence daily sync (in-process lock only). The Watch List worker and the daily corporate-action scan start only under `manage.py runserver`; under Waitress, schedule `refresh_watchlist` and `monitor_corporate_actions` externally. See [commands.md](../../commands.md#background-schedulers-read-this-first).
 
 Still verify the production topology:
 
 - Record the exact Waitress/WSGI process count and number of application instances.
 - Confirm where scheduler startup is invoked and that only one intended job owner is expected, or that every multi-process job has a database-backed lock.
 - Confirm that PostgreSQL is the active production database before relying on advisory-lock coordination.
-- After restart, inspect the market-data logs for scheduler start/completion messages and AMFI summary fields (`requested_isins`, `matched_isins`, `nav_records`, `unmatched`, `history`).
+- After restart, inspect the market-data log (`backend/logs/price_updates.log`) for scheduler start/completion messages and AMFI summary fields (`requested_isins`, `matched_isins`, `nav_records`, `unmatched`, `history`).
 - Confirm failures are visible and that an interrupted refresh can be safely retried.
 
 Do not start an additional scheduler manually on the production host while the existing application process may already own one.

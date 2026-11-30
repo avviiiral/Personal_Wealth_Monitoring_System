@@ -3,6 +3,8 @@
 **Base:** `main` at `69ffc67abd16afc115187665cbb219e9b3d6949a`
 **Branch:** `feature/news-agent-intelligence-improvements`
 
+> **Status:** historical audit record. The findings below were merged (see "Post-merge validation"). For the current scoring rules, see [PORTFOLIO_NEWS_CALCULATION.md](./PORTFOLIO_NEWS_CALCULATION.md). For current commands, see [commands.md](../commands.md).
+
 ## Verified architecture
 
 Source inspection confirmed:
@@ -63,7 +65,7 @@ git diff --check
 python manage.py test
 ```
 
-Run focused and full tests with the PostgreSQL configuration as well if available. SQLite-only checks do not establish PostgreSQL compatibility.
+Run focused and full tests with the PostgreSQL configuration as well if available. SQLite-only checks do not establish PostgreSQL compatibility. CI (`.github/workflows/backend-checks.yml`) runs `python manage.py test` on both SQLite and PostgreSQL 16.
 
 ## Post-merge validation and limitations
 
@@ -76,4 +78,4 @@ python -m pytest -q
 163 passed, 10 subtests passed
 ```
 
-This result is a snapshot of the local test run, not a claim about current live feed availability or production deployment behavior. Relevance and event deduplication remain heuristic; inspect borderline stories and verify provider-specific behavior in the target environment.
+This result is a snapshot of the local test run, not a claim about current live feed availability or production deployment behavior. The repository itself has no pytest configuration (no `pytest.ini`, `conftest.py` or `pytest-django` in `requirements.txt`); the supported way to run the suite is `python manage.py test`. Relevance and event deduplication remain heuristic; inspect borderline stories and verify provider-specific behavior in the target environment.

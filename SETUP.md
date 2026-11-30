@@ -28,7 +28,8 @@ Commands are shown for **Windows (PowerShell)** first, with the **macOS / Linux*
 | [6 · First login, users and families](#6--first-login-users-and-families) | [15 · Troubleshooting](#15--troubleshooting)                         |
 | [7 · Getting your data in](#7--getting-your-data-in)                      | [16 · Cheat sheet](#16--cheat-sheet)                                 |
 | [8 · Background jobs](#8--background-jobs)                                | [17 · Reset or uninstall](#17--reset-or-uninstall)                   |
-| [9 · Everyday startup](#9--everyday-startup)                              | [8.4 · Background Web Push](#84-background-web-push-notifications) |
+| [9 · Everyday startup](#9--everyday-startup)                              | [8.2 · Background Web Push](#82--background-web-push-notifications) |
+| [Command reference (commands.md)](./commands.md)                          | [8.3 · MF Intelligence data](#83--mf-intelligence-data)              |
 
 ---
 
@@ -59,7 +60,7 @@ flowchart LR
     B --> C["Backend<br/>venv · deps · .env · migrate"]
     C --> D["Create<br/>first user"]
     D --> E["Start backend<br/>port 8000"]
-    E --> F["Frontend<br/>npm install · npm start"]
+    E --> F["Frontend<br/>npm ci · npm start"]
     F --> G["Log in<br/>and import data"]
 ```
 
@@ -71,10 +72,10 @@ flowchart LR
 | ------------------------------- | ---------------------------------------------------- | ------------------------------- | ------------------------------------------------ |
 | **Git**                         | any recent                                           | Cloning the repository          | `git --version`                                  |
 | **Python**                      | **3.12** recommended (3.11+ works)                   | Backend                         | `python --version`                               |
-| **Node.js**                     | **22 LTS** recommended (20 LTS or newer should work) | Angular dev server and build    | `node --version`                                 |
+| **Node.js**                     | **22 LTS** recommended (`^20.19`, `^22.12` or `>=24`) | Angular dev server and build    | `node --version`                                 |
 | **npm**                         | ships with Node.js                                   | Frontend packages               | `npm --version`                                  |
 | **Browser**                     | Chrome or Edge recommended                           | The app + browser notifications | —                                                |
-| **Gemini API key** _(optional)_ | —                                                    | AI Chat and Portfolio News      | [Google AI Studio](https://aistudio.google.com/) |
+| **Gemini API key** _(optional)_ | —                                                    | AI Portfolio Chat only          | [Google AI Studio](https://aistudio.google.com/) |
 | **PostgreSQL** _(optional)_     | recent                                               | Alternative to SQLite           | `psql --version`                                 |
 
 ### Install the tools
@@ -126,10 +127,10 @@ git clone https://github.com/avviiiral/Personal_Wealth_Monitoring_System.git
 cd Personal_Wealth_Monitoring_System
 ```
 
-The repository root contains `backend/`, `frontend/`, `docs/`, this guide and the README. Make sure you're on the branch you intend to run:
+The repository root contains `backend/`, `frontend/`, `docs/`, `scripts/`, this guide, the README and [commands.md](./commands.md) (every command you can run). Make sure you're on the branch you intend to run:
 
 ```bash
-git branch --show-current      # expected: main
+git branch --show-current      # prints the current branch, for example main
 git pull
 ```
 
@@ -206,13 +207,14 @@ GEMINI_API_KEY=paste-your-key-here
 printf 'DEBUG=True\nGEMINI_API_KEY=paste-your-key-here\n' > .env
 ```
 
-- **Gemini key:** get one from [Google AI Studio](https://aistudio.google.com/). It is only needed for **AI Chat** and **Portfolio News**. Everything else — holdings, analytics, reports, user management — works without it. You can leave the line out entirely and add it later.
+- **Gemini key:** get one from [Google AI Studio](https://aistudio.google.com/). It is only needed for **AI Portfolio Chat**. Everything else, including Portfolio News (which uses a local rule-based analyzer), works without it. You can leave the line out entirely and add it later.
+- **Sessions across restarts:** with `DEBUG=True` and no `SECRET_KEY`, Django generates a new key at every start, so you are logged out after each restart. Add `SECRET_KEY=<generated-key>` to keep sessions (see [section 11.1](#111-production-env) for the generator command).
 - **Never commit `.env`.** It is already listed in `.gitignore`.
-- For a real deployment, start from `.env.example` instead — see [section 11](#11--production-style-deployment). The full variable list is in the [README](./README.md#-configuration).
+- For a real deployment, start from `.env.example` instead — see [section 11](#11--production-style-deployment). The full variable list is in the [README](./README.md#environment-configuration).
 
 ### 4.3a Centralized non-secret configuration
 
-PWMS keeps provider URLs, benchmark periods, market hours, scheduler timings, news rules, logging limits and other non-secret application settings in:
+PWMS keeps provider URLs, benchmark periods, market hours, scheduler timings, news rules, logging limits, corporate-action settings, MF Intelligence API and auto-sync settings and other non-secret application settings in:
 
 ```text
 backend/config/pwms_config.json
@@ -268,7 +270,7 @@ python manage.py createsuperuser
 
 Follow the prompts (username, email, password).
 
-Once you've logged in ([section 6](#6--first-login-users-and-families)), open **Settings → Account** and confirm your **Role** reads **System Owner**. If it shows something lower, promote the account from the Django shell:
+A `post_save` signal (`users/signals.py`) gives every account created with `is_superuser=True` the **System Owner** role. Once you've logged in ([section 6](#6--first-login-users-and-families)), open **Settings → Account** and confirm your **Role** reads **System Owner**. If it shows something lower, mark the account as a Django superuser; saving it makes the signal promote the profile:
 
 ```bash
 python manage.py shell
@@ -276,16 +278,16 @@ python manage.py shell
 
 ```python
 from django.contrib.auth import get_user_model
-from users.models import Role
 
 user = get_user_model().objects.get(username="your-username")
-user.profile.role = Role.SYSTEM_OWNER
-user.profile.save()
+user.is_superuser = True
+user.is_staff = True
+user.save()  # the post_save signal sets profile.role to SYSTEM_OWNER
 exit()
 ```
 
 > [!NOTE]
-> Need another privileged account later? Log in as a System Owner and use **Settings → User Management → Add User**. See the [permission matrix](./README.md#-roles-and-permissions) for who can create which role.
+> Need another privileged account later? Log in as a System Owner and use **Settings → User Management → Add User**. See the [permission matrix](./README.md#roles) for who can create which role.
 
 ### 4.7 Start the backend
 
@@ -307,7 +309,9 @@ http://127.0.0.1:8000/api/health/
 
 You should see a small JSON response containing `"status": "success"`.
 
-> Want to run it more like a real deployment (no autoreloader)? See [section 11](#11--production-style-deployment) for the `waitress` / `uvicorn` equivalents.
+`runserver` also starts PWMS's background schedulers (price, NAV, news and other refreshes); see [section 8](#8--background-jobs).
+
+> Want to run it more like a real deployment (no autoreloader)? See [section 11](#11--production-style-deployment) for the `waitress` / `uvicorn` equivalents. Avoid `runserver --noreload` for normal use: without the autoreloader most schedulers do not start.
 
 ---
 
@@ -317,7 +321,7 @@ Open a **second, separate terminal** and leave the backend running in the first 
 
 ```bash
 cd frontend
-npm install
+npm ci          # exact versions from package-lock.json (npm install also works)
 npm start
 ```
 
@@ -350,15 +354,21 @@ Open **http://localhost:4200** in your browser. In DevTools → Network, API req
 
 ### Take the tour
 
-| Menu               | What you'll do there                                                     |
-| ------------------ | ------------------------------------------------------------------------ |
-| **Dashboard**      | Net worth, allocation and the Investment Summary                         |
-| **Portfolio**      | Holdings tree, transactions, **Import**, manual price override           |
-| **Analytics**      | Allocation by class / sector / market cap / AMC, XIRR, historical wealth |
-| **Reports**        | Export transactions, holdings and summaries to Excel or PDF              |
-| **AI Chat**        | Ask Gemini about your portfolio _(needs a Gemini key)_                   |
-| **Portfolio News** | Alerts for news that matches your holdings _(needs a Gemini key)_        |
-| **Settings**       | Account · User Management · Family Management · Manual Prices            |
+| Menu                    | What you'll do there                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| **Dashboard**           | Net worth, allocation, Investment Summary, Standard Allocation, Portfolio Review PDF |
+| **Portfolio**           | Holdings tree, **Import**, underlying-holding upload, manual price override          |
+| **MIS Report**          | IPS, Data Sheet, Tax Report, Fund Type Summary and Notes; Excel download             |
+| **Transaction Reports** | List, edit and delete transactions; Excel exports                                    |
+| **Corporate Actions**   | Review bonus, split and dividend events found for your holdings                     |
+| **Portfolio News**      | News and exchange-filing alerts that match your holdings (no Gemini key needed)      |
+| **Downloads**           | Ten Excel reports (capital gains, holdings, XIRR summaries, market cap, …)          |
+| **Liquid Position**     | Liquid and arbitrage fund values plus bank balances and commitments                  |
+| **Watch List**          | Mutual fund and PMS research universe with benchmark comparison                      |
+| **MF Intelligence**     | Category analytics for every mutual fund category (after the first sync, §8.3)       |
+| **Analytics**           | Allocation by class / sector / market cap / AMC, XIRR, historical wealth             |
+| **Settings**            | Account · Security · Tax Settings · Logs · User Management · Family Management       |
+| AI chat (header panel)  | Ask Gemini about your portfolio _(needs a Gemini key)_                               |
 
 ### Create more users
 
@@ -370,14 +380,14 @@ From **Settings → User Management**:
 
 ### Share data with a family
 
-To let several accounts see each other's combined Dashboard, Portfolio, Analytics and Mutual Funds data:
+Every financial record (transactions, assets, holdings, MIS notes, Liquid Position) belongs to a **family**. Imports and data screens need an active family:
 
 1. As a **System Owner**, open **Settings → Family Management** and create a family.
 2. Add the members. (A user can belong to zero, one or many families.)
-3. Each member picks their **active family** from the selector in the header — every data screen is scoped to that one family at a time.
+3. Each member picks their **active family** from the selector in the header. Every data screen is scoped to that one family at a time; there is no combined multi-family view.
 
 > [!IMPORTANT]
-> **Role and family are independent.** Family membership only changes what a user can _see_. It never changes what they can _edit_ — that is decided by role alone, and by who owns the data.
+> **Role and family are independent.** Family membership decides _whose_ data a user can see. The role decides _what_ they may do with it: Viewers are read-only, and Admin or above can change the active family's financial data. A user with no family cannot read or import family-owned data (HTTP 403).
 
 ---
 
@@ -385,11 +395,13 @@ To let several accounts see each other's combined Dashboard, Portfolio, Analytic
 
 ### Import transactions from Excel
 
-1. Log in and go to **Portfolio**.
-2. Choose **Import** and select your `.xlsx` workbook. A **Transactions** sheet is required; a **Summary** sheet is optional.
-3. Every asset the import touches gets an **immediate background price refresh** — no need to wait for the scheduled run.
+1. Download the standard template from **Settings → Logs → Transaction Uploads** (or `GET /api/investments/transaction-template/`).
+2. Log in as Admin or above, make sure the right family is active in the header, and go to **Portfolio**.
+3. Choose **Import** and select your `.xlsx` or `.csv` file. Every worksheet is scanned. A sheet is used when one of its rows has all of these headers: `Family Name` (or `Family Member`), `Asset Class`, `Sub Class`, `Asset Name`, `Underlying`, `Advisors`, `ISIN`, `Date`, `Trans. Type`, `Quantity`, `Price`, `Amount`. A summary sheet with `Family Name`, `Portfolio Name`, `Asset Class`, `Advisors`, `Asset Name`, `ISIN` is optional.
+4. If the preview finds duplicates, tick the ones you really want to import; the others are skipped.
+5. Every asset the import touches gets an **immediate background price refresh**, imported mutual-fund schemes get a NAV refresh, and an NSE corporate-action scan starts. There's no need to wait for the scheduled run.
 
-The expected column layout is defined by the importer in `backend/investments/`; the tests in `investments/tests.py` show working examples.
+Rows are always imported into your **active family**. The same importer is available from the command line: `python manage.py import_transactions --username <user> --file <path>` (see [commands.md](./commands.md#import_transactions)).
 
 ### Optional but recommended: enrich and verify
 
@@ -399,18 +411,20 @@ Run these from `backend/` with the virtual environment active. The order below i
 # 1. Pull the latest mutual-fund NAVs from AMFI
 python manage.py fetch_amfi_nav
 
-# 2. Load sector / cap-type / P-E / P-B / ROE reference data
+# 2. Load sector / cap-type / P-E / P-B / ROE reference data (report only, then save)
 python manage.py load_security_master_data
+python manage.py load_security_master_data --apply
 
-# 3. Link assets to their Security Master row by ISIN (dry-run by default)
+# 3. Link assets to their Security Master row by ISIN (report only, then save)
 python manage.py link_security_master
-python manage.py link_security_master --help      # shows how to apply the changes
+python manage.py link_security_master --apply
 
-# 4. Classify stocks Large / Mid / Small Cap by AMFI rank (dry-run by default)
-python manage.py import_amfi_cap_classification
-python manage.py import_amfi_cap_classification --help
+# 4. Classify stocks Large / Mid / Small Cap by AMFI rank.
+#    Download AMFI's average-market-cap workbook first; --file is required.
+python manage.py import_amfi_cap_classification --file <AMFI-workbook.xlsx>
+python manage.py import_amfi_cap_classification --file <AMFI-workbook.xlsx> --apply
 
-# 5. Fetch fresh prices right now
+# 5. Fetch fresh stock, ETF, bond and SGB prices right now
 python manage.py update_market_prices
 ```
 
@@ -420,11 +434,11 @@ If holdings look off after an import, rebuild them from the transaction history:
 python manage.py rebuild_holdings --user-id <id>
 ```
 
-Use the ID of the user you imported for — you'll find it in **Settings → User Management**.
+This rebuilds every asset in that user's active family. You'll find the user ID in **Settings → User Management**.
 
 ### Fix a missing price by hand
 
-If Yahoo Finance or AMFI has no quote for an asset, use **Settings → Manual Prices** (or the inline override in **Portfolio**). Manual prices are visible to the whole family and every override is audit-logged.
+If Yahoo Finance or AMFI has no quote for an asset, use **Settings → Logs → Manual Prices** or the inline override in **Portfolio** (Admin or above). Manual prices are visible to the whole family and every override is audit-logged.
 
 ### Sanity-check checklist
 
@@ -434,38 +448,47 @@ If Yahoo Finance or AMFI has no quote for an asset, use **Settings → Manual Pr
 | Login at `http://localhost:4200/login` | Lands on the Dashboard                                         |
 | **Settings → Account**                 | Role shows **System Owner**                                    |
 | After import: **Portfolio** tree       | Your holdings, with quantity, invested value and current value |
-| `backend/logs/pwms.log`                | Scheduler start-up lines and price refreshes                   |
+| `backend/logs/price_updates.log`       | Scheduler start-up lines and price refreshes                   |
 
 ---
 
 ## 8 · Background jobs
 
-**Nothing to configure.** Four jobs start automatically inside the Django process when you run `runserver` (or the WSGI / ASGI commands in [section 11](#11--production-style-deployment)). None of them needs Task Scheduler, cron or a `.bat` file, and they stop the moment the server stops.
+**Nothing to configure.** These jobs start automatically inside the Django process when you run `runserver`. They also start under the WSGI / ASGI commands in [section 11](#11--production-style-deployment), except where noted. None of them needs Task Scheduler, cron or a `.bat` file, and they stop the moment the server stops. None needs a Gemini key.
 
-| Job                                                                  | Cadence                                    | Needs Gemini key? |
-| -------------------------------------------------------------------- | ------------------------------------------ | :---------------: |
-| Market price refresh (Yahoo Finance + AMFI)                          | every 15 minutes while Django runs       |        No         |
-| Daily refresh (AMFI NAV, security-master ratios, SIP sync / execute) | once per calendar day of uptime            |        No         |
-| Post-import refresh                                                  | right after an import commits              |        No         |
-| MIS historical prefetch                                               | after imports and during daily refresh     |        No         |
-| Portfolio News monitor                                               | every 30 minutes (`NEWS_MONITOR_INTERVAL`) |      **Yes**      |
+| Job                                                                  | Cadence                                                        |
+| -------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Market prices (stocks, ETFs, bonds, mutual-fund assets)              | 10 s after start, then every 15 minutes                        |
+| Daily refresh (`run_scheduled_refresh`: prices, SIPs, Watch List, Security Master, news, corporate actions) | once per calendar day of uptime |
+| Investment AMFI NAVs and missing MIS history                         | every 30 minutes                                               |
+| MIS reference prices                                                 | 20 s after start, then every 30 minutes                        |
+| Security metrics and Security Master workbook                        | at start, then every 24 hours                                  |
+| Mutual-fund underlying disclosures                                   | at start, then daily at 06:00 IST                              |
+| Portfolio News monitor, then exchange filings                        | 10 s after start, then every 180 s (`NEWS_MONITOR_INTERVAL`)   |
+| Post-import refresh                                                  | right after an import from the UI commits                      |
+| Watch List universe and benchmarks                                   | at start, then daily from 06:00 IST (`runserver` only)         |
+| Corporate-action scan (NSE)                                          | daily at 06:00 (`runserver` only)                              |
+| MF Intelligence sync                                                 | daily at 05:30, **only if** enabled in `pwms_config.json` (§8.3) |
 
-**Watch them work** — the log file is created automatically:
+The full list, with the matching manual commands, is in [commands.md](./commands.md#background-schedulers-read-this-first).
+
+**Watch them work.** The `backend/logs/` folder is created automatically, with one rotating log per area: `application.log`, `errors.log`, `price_updates.log`, `news.log`, `filings.log`, `mutual_funds.log`, `watchlist.log`, `portfolio.log`, `transactions.log`, `imports.log` and `authentication.log`.
 
 ```powershell
 # Windows PowerShell (from backend/)
-Get-Content logs\pwms.log -Wait -Tail 50
+Get-Content logs\price_updates.log -Wait -Tail 50
 ```
 
 ```bash
 # macOS / Linux (from backend/)
-tail -f logs/pwms.log
+tail -f logs/price_updates.log
 ```
 
 **Run a job once, right now:**
 
 ```bash
-python manage.py update_market_prices        # prices and NAVs
+python manage.py update_market_prices        # stock, ETF, bond and SGB prices
+python manage.py refresh_investment_amfi     # mutual-fund NAVs for held ISINs
 python manage.py monitor_portfolio_news      # one full news pass
 ```
 
@@ -473,14 +496,14 @@ Read the printed statistics (`Holdings processed`, `Articles retrieved`, `Alerts
 
 ---
 
-### 8.3 · MIS historical market-data preparation
+### 8.1 · MIS historical market-data preparation
 
 The MIS report reconstructs historical valuations from **persisted market/NAV history**. The interactive MIS API does not download AMFI or Yahoo Finance data while the user is waiting for the report.
 
 For mutual funds:
 
 - Historical NAVs are stored in the shared **AMFI master NAV history**.
-- PWMS automatically prefetches missing history for held schemes **after transaction imports** and during the **daily scheduled refresh**.
+- PWMS automatically prefetches missing history for held schemes **after transaction imports from the UI** and **every 30 minutes** through the investment AMFI scheduler (the same work as `python manage.py refresh_investment_amfi`).
 - The prefetcher keeps approximately **five years** of coverage and imports only missing ranges, so repeated refreshes are incremental.
 - The normal MIS report reads the stored history directly. This is the path used by the IPS, Data Sheet and Tax Report.
 - The explicit MIS Excel download may perform a targeted history backfill if required before generating the workbook.
@@ -493,13 +516,13 @@ python manage.py fetch_amfi_nav --from-date 2025-10-01 --to-date 2026-10-05
 
 Both dates are required and must use `YYYY-MM-DD` format. The command imports the historical AMFI master dataset in batches.
 
-You can verify that the report is using stored history by checking `backend/logs/pwms.log`. A normal interactive MIS request should not show a live AMFI historical download.
+You can verify that the report is using stored history by checking `backend/logs/price_updates.log` and `backend/logs/application.log`. A normal interactive MIS request should not show a live AMFI historical download.
 
-## 8.4 · Background Web Push notifications
+### 8.2 · Background Web Push notifications
 
 PWMS can deliver newly created **Critical** and **High** Portfolio News alerts through the browser's Web Push API. This uses a service worker and VAPID credentials, so the Angular page does not need to remain open for the notification to be displayed.
 
-### Generate VAPID keys
+#### Generate VAPID keys
 
 From `backend/` with the virtual environment active:
 
@@ -519,7 +542,7 @@ Restart Django after changing `.env`.
 
 > **Never commit the private VAPID key.** The public key is intentionally sent to browsers. The private key stays on the Django server.
 
-### Subscribe a browser
+#### Subscribe a browser
 
 1. Start Django with migrations applied.
 2. Start Angular with `npm start`.
@@ -538,7 +561,7 @@ PushSubscription.objects.all().values("user_id", "endpoint", "enabled")
 
 You should see an enabled subscription for your user.
 
-### Test background delivery
+#### Test background delivery
 
 Once subscribed:
 
@@ -550,7 +573,7 @@ Once subscribed:
 
 The backend automatically disables stale subscriptions when the push provider returns HTTP **404** or **410**.
 
-### Browser/service-worker checks
+#### Browser/service-worker checks
 
 In Chrome or Edge:
 
@@ -560,20 +583,53 @@ In Chrome or Edge:
 4. Check the site's notification permission.
 5. If the subscription is missing, confirm the VAPID variables are present in `backend/.env` and restart Django.
 
-### Production requirements
+#### Production requirements
 
 - **HTTPS is required in production.** Service workers and Push API require a secure context; `localhost` is allowed for local development.
 - Do not expose Django's development `runserver` directly to the internet.
 - Keep `WEB_PUSH_VAPID_PRIVATE_KEY` in server-side environment configuration only.
 - If push is not configured, Portfolio News continues to work through the in-app notification feed; no push delivery is attempted.
 
-### Web Push API endpoints
+#### Web Push API endpoints
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/ai/notifications/push/config/` | Return Web Push configuration and the public VAPID key |
 | `POST` | `/api/ai/notifications/push/subscribe/` | Save/update the authenticated user's browser subscription |
 | `POST` | `/api/ai/notifications/push/unsubscribe/` | Disable the authenticated user's browser subscription |
+
+### 8.3 · MF Intelligence data
+
+The **MF Intelligence** page is empty until its first sync. The data is market-wide (the same for every user) and comes from the public CharlieAlpha mutual fund API plus AMFI's market-cap list, so no API key is needed.
+
+From `backend/` with the virtual environment active:
+
+```bash
+python manage.py sync_mf_intelligence --category multi-cap   # one category, quick first test
+python manage.py sync_mf_intelligence                        # every category, Regular plans (long-running)
+python manage.py sync_mf_intelligence --plan Both            # Regular and Direct
+```
+
+- Admins and above can also start a sync from the page; Viewers can only read. Only one sync runs per process at a time.
+- Re-running is cheap: NAV and benchmarks are refetched once per day, holdings after 7 days and AUM after 30 days, unless you pass `--force`.
+- If AMFI's market-cap workbook cannot be downloaded, the page uses an index-membership proxy and says so. Load a manually downloaded copy with `python manage.py import_mf_cap_classification --file AverageMarketCapitalization<DD><Mon><YYYY>.xlsx`.
+- Log lines go to `backend/logs/application.log`.
+
+A daily automatic sync is **off** by default. To turn it on, change the `mf_intelligence` section of `backend/config/pwms_config.json`:
+
+```json
+"mf_intelligence": { "auto_sync_enabled": true, "auto_sync_time": "05:30", "auto_sync_plans": ["Regular"] }
+```
+
+Or, without editing the file, add an override to `backend/.env` (it is deep-merged into the JSON; invalid JSON stops Django from starting):
+
+```ini
+PWMS_CONFIG_OVERRIDES={"mf_intelligence":{"auto_sync_enabled":true}}
+```
+
+Restart Django afterwards. The sync then runs every day at `auto_sync_time` in each server process.
+
+Details: [docs/MF_INTELLIGENCE.md](./docs/MF_INTELLIGENCE.md) and [commands.md](./commands.md#28-mutual-fund-intelligence).
 
 ---
 
@@ -748,7 +804,8 @@ ALLOWED_HOSTS=yourdomain.com,www.yourdomain.com,localhost,127.0.0.1
 CORS_ALLOWED_ORIGINS=https://yourdomain.com
 CSRF_TRUSTED_ORIGINS=https://yourdomain.com
 
-# Turn these on ONLY once real HTTPS is working
+# With DEBUG=False these already default to True. They need working HTTPS;
+# set them to False only while HTTPS is not set up yet.
 SESSION_COOKIE_SECURE=True
 CSRF_COOKIE_SECURE=True
 SECURE_SSL_REDIRECT=True
@@ -761,7 +818,7 @@ GEMINI_API_KEY=your-key
 
 ### 11.2 Run the backend with a real server
 
-Both options are already in `requirements.txt` and serve the same app on the same port as `runserver`. Both start all four background jobs exactly once — check `logs/pwms.log` to confirm.
+Both options are already in `requirements.txt` and serve the same app on the same port as `runserver`. Both start the in-process schedulers once per process; check `logs/price_updates.log` and `logs/news.log` for the start-up lines. Two jobs start **only** under `runserver`: the Watch List refresh and the daily corporate-action scan. Run `python manage.py refresh_watchlist` and `python manage.py monitor_corporate_actions` from Task Scheduler, cron or a systemd timer instead.
 
 **WSGI — waitress**
 
@@ -785,13 +842,13 @@ python -m uvicorn config.asgi:application --host 127.0.0.1 --port 8000
 
    ```bash
    cd frontend
-   npm install
+   npm ci
    npm run build              # or: npx ng build --configuration production
    ```
 
    This automatically swaps in `environment.prod.ts` for `environment.ts` (configured in `angular.json`) — you never edit `environment.ts` for this.
 
-3. The build output lands under `frontend/dist/<project>/browser/`. Serve that folder as static files.
+3. The build output lands under `frontend/dist/frontend/browser/`. Serve that folder as static files.
 
 ### 11.4 Put a reverse proxy in front
 
@@ -802,7 +859,7 @@ server {
     listen 80;
     server_name yourdomain.com;
 
-    # Contents of frontend/dist/<project>/browser
+    # Contents of frontend/dist/frontend/browser
     root  /var/www/pwms;
     index index.html;
 
@@ -822,10 +879,10 @@ server {
 }
 ```
 
-Add HTTPS (for example `sudo certbot --nginx -d yourdomain.com`), **then** enable the three `*_SECURE` / SSL settings in `.env` and restart the backend.
+Add HTTPS (for example `sudo certbot --nginx -d yourdomain.com`), **then** make sure the three `*_SECURE` / SSL settings are `True` (the default with `DEBUG=False`) and restart the backend.
 
 > [!WARNING]
-> If TLS ends at the proxy and Django sees plain HTTP, `SECURE_SSL_REDIRECT=True` can cause an endless redirect loop. Django needs to be told to trust the `X-Forwarded-Proto` header (`SECURE_PROXY_SSL_HEADER` in `config/settings.py`). Check that setting before going live behind a proxy.
+> If TLS ends at the proxy and Django sees plain HTTP, `SECURE_SSL_REDIRECT=True` causes an endless redirect loop. `config/settings.py` already sets `SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')`, so the proxy must send `X-Forwarded-Proto` (the nginx example does) and must overwrite any value a client sends. Never expose the app server directly while this header is trusted.
 
 ### 11.5 Keep it running (Linux example)
 
@@ -861,6 +918,7 @@ On Windows, run the same `waitress` command under a service wrapper such as NSSM
 - [ ] HTTPS working **before** the secure-cookie and SSL-redirect flags are on
 - [ ] `environment.prod.ts` `apiUrl` correct, frontend rebuilt
 - [ ] Exactly one backend process
+- [ ] Under waitress/uvicorn: `refresh_watchlist` and `monitor_corporate_actions` scheduled externally (they only start automatically under `runserver`)
 - [ ] Backups scheduled and a restore rehearsed ([section 13](#13--backups-and-restore))
 - [ ] `backend/.env` and the database are not world-readable and not in git
 - [ ] `runserver` is **not** exposed to the internet
@@ -879,10 +937,10 @@ python manage.py migrate
 python manage.py check
 
 cd ../frontend
-npm install
+npm ci
 ```
 
-Restart the backend (and rebuild the frontend if you serve a production build). Then skim `backend/logs/pwms.log` to confirm the schedulers started cleanly.
+Restart the backend (and rebuild the frontend if you serve a production build). Then skim `backend/logs/application.log` and `backend/logs/errors.log` to confirm the schedulers started cleanly.
 
 > **Back up first** ([section 13](#13--backups-and-restore)) if the update includes new migrations and you have real data.
 
@@ -925,16 +983,17 @@ Recommended before you modify any code.
 ```bash
 python manage.py test                        # everything
 python manage.py test users portfolio -v 2   # RBAC + portfolio, verbose
+python manage.py test mf_intelligence        # one app
 ```
+
+The suite uses Django's test runner and a throw-away test database. `pytest` is not installed by `requirements.txt` and the repository has no pytest configuration. CI runs the same suite on SQLite and PostgreSQL 16.
 
 **Frontend** — from `frontend/`:
 
 ```bash
-npm test
+npm test -- --watch=false    # Vitest, single run (as in CI)
 npm run build
 ```
-
-> A few `mutual_funds` SIP-scheduling tests compare against today's real date and can drift as time passes. This is a known fixture limitation; it does not affect the running app.
 
 ---
 
@@ -978,7 +1037,7 @@ Upgrade pip (`python -m pip install --upgrade pip`), make sure you're on a suppo
 <details>
 <summary><b><code>npm install</code> or <code>npm start</code> fails / Node version errors</b></summary>
 
-Check `node --version`. Use **Node 22 LTS** (or a current 20 LTS). The Angular CLI prints a clear message if Node is too old. If `ng` is "not recognized", you don't need it globally — use `npm start`, `npm run build`, or `npx ng ...`.
+Check `node --version`. Use **Node 22 LTS**; Angular CLI 21 accepts `^20.19`, `^22.12` or `>=24`. The Angular CLI prints a clear message if Node is too old. If `ng` is "not recognized", you don't need it globally — use `npm start`, `npm run build`, or `npx ng ...`.
 
 </details>
 
@@ -1098,15 +1157,15 @@ Promote it from the shell — see [step 4.6](#46-create-your-first-user).
 
 Check three things, in order:
 
-1. **Role** — a Viewer can't edit prices or manage users, by design.
-2. **Ownership** — portfolio data belongs to whoever entered it. A brand-new account has no data of its own until you add some or share access.
-3. **Family and active family** — for accounts to see combined data they must be in the **same** family _and_ have it selected as their **active** family (header selector). A System Owner assigns families in **Settings → Family Management**.
+1. **Role** — a Viewer is read-only (no imports, transaction edits, manual prices, tax settings or MF Intelligence sync) and can't manage users, by design.
+2. **Family membership** — a user sees only the data of families they belong to. A brand-new account belongs to no family until a System Owner adds it in **Settings → Family Management**.
+3. **Active family** — data screens show one family at a time. Check the header selector; it must show the family whose data you expect.
 </details>
 
 <details>
 <summary><b>An Admin can't do something involving a Super User (or above)</b></summary>
 
-By design. An Admin can only manage **Viewers**; a Super User can manage **Admins and Viewers**; only a System Owner can manage Super Users and System Owners. See the [permission matrix](./README.md#-roles-and-permissions).
+By design. An Admin can only manage **Viewers**; a Super User can manage **Admins and Viewers**; only a System Owner can manage Super Users and System Owners. See the [permission matrix](./README.md#roles).
 
 </details>
 
@@ -1127,7 +1186,7 @@ Two intentional guards: nobody can change **their own** role, and the **last act
 <details>
 <summary><b>Dashboard numbers look wrong after sharing a family</b></summary>
 
-Write actions and manual price edits stay scoped to the actual owner — sharing changes visibility only. Check the **active family** selector first, then review each member's own data individually (or **Settings → Manual Prices**) to isolate the source.
+Every figure is calculated for the **active family** only. Check the header selector first. Then look at **Settings → Logs** (Transaction Edit History, Transaction Uploads, Manual Prices) to see which change affected the numbers.
 
 </details>
 
@@ -1136,7 +1195,7 @@ Write actions and manual price edits stay scoped to the actual owner — sharing
 <details>
 <summary><b>Holdings look wrong after an import</b></summary>
 
-Rebuild them from the transaction history:
+Rebuild them from the transaction history. This recalculates every asset in that user's active family:
 
 ```bash
 python manage.py rebuild_holdings --user-id <id>
@@ -1147,9 +1206,9 @@ python manage.py rebuild_holdings --user-id <id>
 <details>
 <summary><b>A price is missing or stale</b></summary>
 
-1. Watch `backend/logs/pwms.log` for provider errors.
-2. Force a refresh: `python manage.py update_market_prices`.
-3. Yahoo Finance is an unofficial, rate-limited source and may temporarily fail or not recognise a symbol — set a **manual price** in **Settings → Manual Prices** as a stop-gap.
+1. Watch `backend/logs/price_updates.log` for provider errors.
+2. Force a refresh: `python manage.py update_market_prices` (stocks, ETFs, bonds, SGBs) or `python manage.py refresh_investment_amfi` (mutual-fund NAVs).
+3. Yahoo Finance is an unofficial, rate-limited source and may temporarily fail or not recognise a symbol — set a **manual price** in **Settings → Logs → Manual Prices** or inline on **Portfolio** as a stop-gap.
 </details>
 
 <details>
@@ -1159,7 +1218,7 @@ PWMS does not intentionally draw a five-point/annual-point Nifty line. The bench
 
 For a Mutual Fund comparison, the Watch List benchmark endpoint also checks the fund's AMFI master history. If an older Watch List entry only has `1M/3M/6M/1Y/3Y/5Y` anchor snapshots, the endpoint automatically prepares the selected period's actual AMFI NAV history before calculating the indexed chart.
 
-If the chart remains sparse after a backend restart, inspect `backend/logs/pwms.log` for AMFI/NSE request errors and confirm the machine can reach `www.amfiindia.com` and `www.niftyindices.com`.
+If the chart remains sparse after a backend restart, run `python manage.py prepare_watchlist_benchmark_chart`, inspect `backend/logs/watchlist.log` and `backend/logs/application.log` for AMFI/NSE request errors, and confirm the machine can reach `www.amfiindia.com` and `www.niftyindices.com`.
 
 </details>
 <details>
@@ -1169,14 +1228,14 @@ If the chart remains sparse after a backend restart, inspect `backend/logs/pwms.
 python manage.py fetch_amfi_nav
 ```
 
-Confirm the machine can reach the AMFI website, then check the log for errors. The daily refresh updates the shared AMFI master and also prefetches missing historical AMFI coverage required by MIS. For a one-off historical backfill, use the dated command shown in section 8.3.
+Confirm the machine can reach the AMFI website, then check `backend/logs/mutual_funds.log` and `backend/logs/price_updates.log` for errors. The investment AMFI scheduler refreshes NAVs for held ISINs every 30 minutes and prefetches missing historical coverage required by MIS (`python manage.py refresh_investment_amfi` does the same once). For a one-off historical backfill, use the dated command shown in [section 8.1](#81--mis-historical-market-data-preparation).
 
 </details>
 
 <details>
 <summary><b>The Excel import fails or imports nothing</b></summary>
 
-Make sure the workbook has a **Transactions** sheet (a Summary sheet is optional) with the columns the importer expects — see the importer in `backend/investments/` and its tests in `investments/tests.py`. The error message returned by the import shows which row or column it rejected.
+Make sure one worksheet has a header row with every required column (`Family Name` or `Family Member`, `Asset Class`, `Sub Class`, `Asset Name`, `Underlying`, `Advisors`, `ISIN`, `Date`, `Trans. Type`, `Quantity`, `Price`, `Amount`). Sheet names and header positions do not matter, and a summary sheet is optional. Start from the template in **Settings → Logs → Transaction Uploads**. The importer must run as Admin or above with an active family. The error message, and the failed rows listed under **Settings → Logs → Transaction Uploads**, show which row or column was rejected.
 
 </details>
 
@@ -1192,27 +1251,29 @@ python manage.py migrate
 python manage.py monitor_portfolio_news
 ```
 
-Read the printed counts. Common reasons for zero alerts: the user has no active (non-zero-quantity) holdings, no recent matching news exists, the Gemini key is missing or invalid, or every candidate article was already processed in an earlier run.
+Read the printed counts. Common reasons for zero alerts: the user has no active (non-zero-quantity) holdings in an active family, no recent matching news exists (the default look-back is 3 days), the article never names the holding (sector/macro stories are hidden unless `news.allow_sector_context` is `true`), or every candidate article was already processed in an earlier run. Portfolio News uses a local rule-based analyzer and needs no Gemini key. Logs are in `backend/logs/news.log`.
 
 </details>
 
 <details>
-<summary><b>The monitor says Gemini is skipped / AI Chat doesn't answer</b></summary>
+<summary><b>AI Chat doesn't answer / "GEMINI_API_KEY is not configured on the backend."</b></summary>
 
-Make sure `backend/.env` has `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY=...`), then **restart the backend** and re-run `python manage.py monitor_portfolio_news`.
+Make sure `backend/.env` has `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY=...`), then **restart the backend**. `GEMINI_MODEL` selects the model (default `gemini-3.6-flash`). Messages are limited to 4,000 characters. Only AI Chat calls Gemini; Portfolio News does not.
+
+Check your token usage any time with `python manage.py gemini_usage` (add `--days 7` to change the window).
 
 </details>
 
 <details>
-<summary><b>Too many Gemini rate-limit errors during a news run</b></summary>
+<summary><b>The MF Intelligence page is empty or a sync ends as "partial"</b></summary>
 
-Increase the pause between calls in `backend/.env`, then restart:
+Run a first sync from `backend/`:
 
-```ini
-NEWS_MONITOR_AI_CALL_DELAY_SECONDS=6
+```bash
+python manage.py sync_mf_intelligence --category multi-cap
 ```
 
-Check your usage any time with `python manage.py gemini_usage`.
+Then check the printed `Sync success|partial|failed` line and the listed errors, and `backend/logs/application.log`. A `partial` run stored whatever succeeded; run it again to fill the gaps. Only Admin or above can start a sync from the page. See [section 8.3](#83--mf-intelligence-data).
 
 </details>
 
@@ -1229,7 +1290,7 @@ Check these in order:
 6. The alert is **newly created** and has **Critical** or **High** notification tier. Lower tiers are intentionally not pushed.
 7. For production, the frontend is served over **HTTPS**.
 
-If these are correct, inspect `backend/logs/pwms.log` for Web Push delivery errors. A 404/410 from the push provider causes the stale subscription to be disabled automatically.</details>
+If these are correct, inspect `backend/logs/news.log` for Web Push delivery errors. A 404/410 from the push provider causes the stale subscription to be disabled automatically.</details>
 
 ### 🗄️ Database
 
@@ -1258,7 +1319,9 @@ Then re-import your data.
 | ----------------------------------- | ------------------------------------------------- |
 | Backend settings                    | `backend/.env` (template: `backend/.env.example`) |
 | SQLite database                     | `backend/db.sqlite3`                              |
-| Application log                     | `backend/logs/pwms.log`                           |
+| Logs                                | `backend/logs/` (`application.log`, `errors.log`, `price_updates.log`, `news.log`, …) |
+| MF Intelligence / scheduler settings | `backend/config/pwms_config.json`               |
+| Every command, explained            | [`commands.md`](./commands.md)                    |
 | Frontend API URL (dev)              | `frontend/src/environments/environment.ts`        |
 | Frontend API URL (production build) | `frontend/src/environments/environment.prod.ts`   |
 | Authorization rules                 | `backend/users/permissions.py`                    |
@@ -1310,7 +1373,7 @@ In a **second terminal**:
 
 ```bash
 cd Personal_Wealth_Monitoring_System/frontend
-npm install
+npm ci
 npm start
 ```
 
@@ -1326,10 +1389,13 @@ Open **http://localhost:4200/login** and sign in with the account you just creat
 | Create a user          | `python manage.py createsuperuser`                 |
 | Reset a password       | `python manage.py changepassword <username>`       |
 | Refresh prices now     | `python manage.py update_market_prices`            |
-| Refresh MF NAVs now    | `python manage.py fetch_amfi_nav`                  |
+| Refresh MF NAVs now    | `python manage.py refresh_investment_amfi`         |
+| Refresh AMFI master    | `python manage.py fetch_amfi_nav`                  |
 | Run a news pass now    | `python manage.py monitor_portfolio_news`          |
 | Rebuild holdings       | `python manage.py rebuild_holdings --user-id <id>` |
-| Execute due SIPs       | `python manage.py execute_sips` _(see `--help`)_   |
+| Execute due SIPs       | `python manage.py execute_sips --user-id <id>`     |
+| Run the daily refresh  | `python manage.py run_scheduled_refresh`           |
+| Sync MF Intelligence   | `python manage.py sync_mf_intelligence`            |
 | Gemini usage summary   | `python manage.py gemini_usage`                    |
 | Run backend tests      | `python manage.py test`                            |
 
@@ -1346,12 +1412,24 @@ python manage.py migrate
 python manage.py createsuperuser
 ```
 
+**On PostgreSQL**, stop the backend, take a `pg_dump` backup ([section 13](#13--backups-and-restore)), and use the reset command instead. It empties every table except `django_migrations`, including **all user accounts**, and keeps the schema, so no `migrate` is needed:
+
+```bash
+cd backend
+python manage.py pwms_reset_database --dry-run      # see which tables would be emptied
+python manage.py pwms_reset_database --check-only   # run it and roll back, to prove it works
+python manage.py pwms_reset_database                # real reset: type RESET PWMS DATA when asked
+python manage.py createsuperuser
+```
+
+The command refuses to run on SQLite. Files under `backend/data/` and `backend/logs/` are not removed. Details: [commands.md](./commands.md#pwms_reset_database-destructive-postgresql-only).
+
 **Remove local installs** (safe; they are recreated by the setup steps):
 
 | Delete                   | Recreated by                                                      |
 | ------------------------ | ----------------------------------------------------------------- |
 | `backend/venv/`          | [Step 4.1](#41-create-and-activate-a-virtual-environment) and 4.2 |
-| `frontend/node_modules/` | `npm install`                                                     |
+| `frontend/node_modules/` | `npm ci`                                                          |
 
 **Remove everything** — deactivate the virtual environment (`deactivate`) and delete the project folder.
 
@@ -1359,7 +1437,7 @@ python manage.py createsuperuser
 
 <div align="center">
 
-**Stuck?** Check the [Troubleshooting](#15--troubleshooting) section, then read `backend/logs/pwms.log` — it usually names the problem.
+**Stuck?** Check the [Troubleshooting](#15--troubleshooting) section, then read `backend/logs/errors.log` and `backend/logs/application.log` — they usually name the problem.
 
 [← Back to the README](./README.md) &nbsp;·&nbsp; [⬆ Back to top](#-pwms-setup-guide)
 
@@ -1370,10 +1448,10 @@ python manage.py createsuperuser
 Run these commands from the `backend/` directory after changing News Agent behavior:
 
 ```bash
-python -m pytest portfolio_news -q
-python -m pytest -q
+python manage.py test portfolio_news filing_intelligence
+python manage.py test
 ```
 
-The focused command checks the News Agent package; the full suite checks for backend regressions. Passing tests do not establish that live RSS feeds, external providers, credentials, or deployment-specific schedules are currently healthy.
+The focused command checks the News Agent and exchange-filing packages; the full suite checks for backend regressions. The repository has no pytest configuration, so use Django's test runner. Passing tests do not establish that live RSS feeds, external providers, credentials, or deployment-specific schedules are currently healthy.
 
 For design notes and known heuristic limitations, see [News Agent intelligence audit](docs/NEWS_AGENT_INTELLIGENCE_AUDIT.md) and [portfolio news calculation notes](docs/PORTFOLIO_NEWS_CALCULATION.md).

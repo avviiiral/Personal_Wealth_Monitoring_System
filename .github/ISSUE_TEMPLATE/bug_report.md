@@ -24,9 +24,14 @@ assignees: ""
 - [ ] Mutual Funds
 - [ ] SIP
 - [ ] Watchlist
+- [ ] MF Intelligence
+- [ ] MIS Report
+- [ ] Liquid Position
+- [ ] Corporate Actions
 - [ ] Reports / Downloads
 - [ ] AI Chat
-- [ ] Portfolio News
+- [ ] Portfolio News / Exchange Filings
+- [ ] Background jobs / Management commands
 - [ ] User Management
 - [ ] Family Management
 - [ ] Backend API

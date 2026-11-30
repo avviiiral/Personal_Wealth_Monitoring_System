@@ -1,11 +1,13 @@
 # Mutual Fund Intelligence
 
 Category-level analytics for every SEBI mutual fund category, modelled on the
-Nexedge "Multi Cap Intelligence" report but generated for all 64 categories
-from data stored in the PWMS database.
+Nexedge "Multi Cap Intelligence" report but generated for every category in the
+CharlieAlpha catalogue from data stored in the PWMS database.
 
 Page: **Portfolio → MF Intelligence** (`/mf-intelligence`).
 Backend app: `backend/mf_intelligence`. API prefix: `/api/mf-intelligence/`.
+Frontend: `frontend/src/features/mf-intelligence/` and
+`frontend/src/core/services/mf-intelligence-api.service.ts`.
 
 ## Data sources
 
@@ -21,7 +23,8 @@ Backend app: `backend/mf_intelligence`. API prefix: `/api/mf-intelligence/`.
 
 CharlieAlpha is public, unauthenticated and limited to 50 requests per 10
 seconds. The client stays at 40 per 10 seconds (configurable) and retries
-429 / 5xx responses.
+429 / 5xx responses. Requests carry only category slugs, AMFI scheme codes and
+benchmark slugs, never portfolio data.
 
 If the AMFI workbook cannot be downloaded, stocks held by NIFTY 100 trackers are
 treated as Large Cap and NIFTY Midcap 150 trackers as Mid Cap (other Indian
@@ -47,12 +50,45 @@ python manage.py sync_mf_intelligence --category multi-cap      # one category, 
 python manage.py sync_mf_intelligence                           # all categories, Regular plans, ~25-30 minutes
 python manage.py sync_mf_intelligence --plan Both               # Regular and Direct NAV
 python manage.py sync_mf_intelligence --force                   # ignore freshness rules
+python manage.py import_mf_cap_classification                   # download the newest AMFI cap list
 python manage.py import_mf_cap_classification --file AverageMarketCapitalization30Jun2026.xlsx
 ```
+
+The durations are rough and depend on the API and your connection.
+
+`sync_mf_intelligence` options:
+
+| Option | Meaning |
+| --- | --- |
+| `--category SLUG` | Category to sync; repeatable. Default: every category. |
+| `--plan Regular\|Direct\|Both` | Plans whose NAV, holdings and AUM are fetched (default `Regular`). ETF categories always use their single plan. |
+| `--force` | Refetch even if data is still fresh. |
+| `--limit N` | Fetch at most N funds (testing aid). |
+| `--workers N` | Concurrent fetch threads (default `fetch_workers`, 4). |
+| `--skip-nav`, `--skip-holdings`, `--skip-aum`, `--skip-benchmarks`, `--skip-cap-list` | Leave out a step. Category metrics are always refreshed. |
+
+Every run, from the command, the page or the scheduler, is recorded in
+`MFSyncRun` with its status (`running`, `success`, `partial` or `failed`),
+stats and up to 200 errors. The command prints the first 20 errors. A run left
+`running` for more than `stale_run_hours` (6) is marked failed when the next
+sync starts. Only one sync runs per process at a time (an in-process lock, not
+a database lock). Log lines go to `backend/logs/application.log`.
 
 Admins (and above) can also start a sync from the page; Viewers can only read.
 Holdings are a fund-level disclosure, so a Direct plan without its own
 disclosure reuses its Regular sibling's holdings.
+
+## API
+
+All endpoints need a signed-in user.
+
+| Method | Endpoint | Notes |
+| --- | --- | --- |
+| GET | `/api/mf-intelligence/categories/` | Category groups, per-category sync state, latest run |
+| GET | `/api/mf-intelligence/categories/<slug>/dashboard/` | Query: `plan` (`Regular`/`Direct`), `horizon` (`1Y`, `3Y`, `5Y`, `10Y`; default `3Y`), `benchmark` (slug) |
+| GET | `/api/mf-intelligence/schemes/<amfi_code>/` | Scheme detail; query `benchmark` |
+| POST | `/api/mf-intelligence/sync/` | Admin or above. Body: `category` (optional slug), `plan` (`Regular`, `Direct` or `Both`), `force`. Starts a background thread and returns 202 (`started`, or `already_running`) |
+| GET | `/api/mf-intelligence/sync/status/` | `running` flag and the latest run |
 
 An optional daily sync is off by default. Enable it in
 `backend/config/pwms_config.json` (or `PWMS_CONFIG_OVERRIDES`):
@@ -60,6 +96,16 @@ An optional daily sync is off by default. Enable it in
 ```json
 "mf_intelligence": { "auto_sync_enabled": true, "auto_sync_time": "05:30", "auto_sync_plans": ["Regular"] }
 ```
+
+`auto_sync_categories` (default `[]`, meaning all) limits the scheduled sync to
+some category slugs. The scheduler starts with the other in-process
+schedulers (under `runserver` or a WSGI/ASGI server), so each server process
+runs its own daily sync. Restart Django after changing the setting.
+
+Other `mf_intelligence` settings: `base_url`, `timeout_seconds` (45),
+`max_retries` (3), `max_requests_per_window` (40), `rate_window_seconds` (10),
+`fetch_workers` (4), `holdings_refresh_days` (7), `aum_refresh_days` (30),
+`stale_run_hours` (6) and `amfi_cap_list_url_template`.
 
 ## Calculation notes
 

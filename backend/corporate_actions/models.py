@@ -61,6 +61,7 @@ class CorporateAction(models.Model):
     old_units = models.DecimalField(max_digits=20, decimal_places=8, null=True, blank=True)
     new_units = models.DecimalField(max_digits=20, decimal_places=8, null=True, blank=True)
     cash_per_unit = models.DecimalField(max_digits=20, decimal_places=8, null=True, blank=True)
+    resulting_security_name = models.CharField(max_length=255, blank=True, default="")
     resulting_isin = models.CharField(max_length=20, blank=True, default="")
     resulting_symbol = models.CharField(max_length=50, blank=True, default="")
     source = models.CharField(max_length=40, blank=True, default="MANUAL")

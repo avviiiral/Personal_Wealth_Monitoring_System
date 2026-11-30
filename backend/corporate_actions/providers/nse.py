@@ -43,6 +43,7 @@ def normalize_nse_action(row, requested_symbol):
         "exchange": "NSE",
         "symbol": symbol,
         "company_name": str(row.get("comp") or row.get("companyName") or "").strip(),
+        "isin": str(row.get("isin") or row.get("ISIN") or "").strip().upper(),
         "series": str(row.get("series") or "").strip(),
         "purpose": purpose,
         "face_value": row.get("faceVal"),

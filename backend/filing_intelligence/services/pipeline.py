@@ -14,7 +14,11 @@ from portfolio_news.services.article_store import store_article
 from portfolio_news.services.news_provider import NewsArticleResult
 from portfolio_news.services.market_hours import market_session
 from ..models import Filing, FilingProcessingStatus
-from ..providers.official import NSEFilingProvider, BSEFilingProvider
+from ..providers.official import (
+    BSEFilingProvider,
+    FilingProviderNotConfigured,
+    NSEFilingProvider,
+)
 from .classifier import classify, FilingClassification, SEVERITY_SCORE
 from .material_change import detect_material_change
 from .matching import match_assets, users_for_holding, match_user_watchlists
@@ -231,13 +235,24 @@ def _process(item,dry_run=False):
 
 def ingest_exchange_filings(hours=24,exchanges=None,dry_run=False,providers=None):
     since=timezone.now()-timedelta(hours=max(1,hours)); providers=providers or {"NSE":NSEFilingProvider(),"BSE":BSEFilingProvider()}; exchanges=[x.upper() for x in (exchanges or providers.keys())]
-    stats={"filings_fetched":0,"filings_stored":0,"duplicates":0,"matched":0,"alerts_created":0,"provider_failures":0,"unmatched":0}
+    stats={"filings_fetched":0,"filings_stored":0,"duplicates":0,"matched":0,"alerts_created":0,"provider_failures":0,"providers_skipped":0,"unmatched":0}
     logger.info("filing ingestion started hours=%s exchanges=%s dry_run=%s",hours,exchanges,dry_run)
     for exchange in exchanges:
         provider=providers.get(exchange)
-        if not provider: continue
-        try: items=list(provider.fetch_filings(since))
-        except Exception: stats["provider_failures"]+=1; logger.exception("filing provider failed exchange=%s",exchange); continue
+        if not provider:
+            stats["providers_skipped"] += 1
+            logger.warning("filing provider skipped exchange=%s reason=no_provider_registered", exchange)
+            continue
+        try:
+            items = list(provider.fetch_filings(since))
+        except FilingProviderNotConfigured as exc:
+            stats["providers_skipped"] += 1
+            logger.warning("filing provider skipped exchange=%s: %s", exchange, exc)
+            continue
+        except Exception:
+            stats["provider_failures"] += 1
+            logger.exception("filing provider failed exchange=%s", exchange)
+            continue
         stats["filings_fetched"]+=len(items)
         for item in items:
             try:

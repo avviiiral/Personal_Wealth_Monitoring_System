@@ -248,6 +248,7 @@ class Command(BaseCommand):
                 "record_date": event.get("record_date"), "payment_date": event.get("payment_date"),
                 "old_units": audit.get("old_units"), "new_units": audit.get("new_units"),
                 "cash_per_unit": audit.get("dividend_per_share"),
+                "resulting_security_name": str(event.get("resulting_security_name") or "").strip(),
                 "source": source_name, "source_reference": source_reference or "",
                 "status": CorporateActionStatus.PENDING,
                 "notes": (

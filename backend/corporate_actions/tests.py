@@ -1,4 +1,8 @@
 from datetime import date, datetime, timezone as dt_timezone
+from io import StringIO
+from unittest.mock import patch
+
+from django.core.management import call_command
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -17,7 +21,7 @@ from .management.commands.monitor_corporate_actions import (
 )
 from .providers.nse import normalize_nse_action, normalize_nse_symbol
 from users.models import FamilyGroup, FamilyMembership, Role
-from investments.models import Asset, AssetCategory, Transaction, TransactionType
+from investments.models import Asset, AssetCategory, Holding, Transaction, TransactionType
 from .position_adjustment import confirmed_ratio_actions
 
 
@@ -566,6 +570,59 @@ class CorporateActionAPITests(TestCase):
         self.assertIsNone(response.data["quantity_factor"])
 
 
+class CorporateActionMonitorPersistenceTests(TestCase):
+    def test_monitor_persists_source_isin_and_blank_resulting_security_name(self):
+        user = User.objects.create_user(
+            username="corp-action-monitor-import",
+            password="test-password",
+        )
+        asset = Asset.objects.create(
+            owner=user,
+            name="State Bank of India",
+            category=AssetCategory.STOCK,
+            symbol="SBIN",
+            isin="INE062A01020",
+        )
+        Holding.objects.create(
+            owner=user,
+            asset=asset,
+            quantity=Decimal("10"),
+            current_value=Decimal("6000"),
+        )
+        record = normalize_nse_action({
+            "symbol": "SBIN",
+            "comp": "State Bank of India",
+            "isin": "INE062A01020",
+            "series": "EQ",
+            "subject": "Dividend - Rs. 17.35 per share",
+            "exDate": "15-May-2026",
+            "recDate": "16-May-2026",
+            "payDate": "-",
+            "faceVal": 1,
+        }, "SBIN")
+
+        with patch(
+            "corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider"
+        ) as provider_class:
+            provider_class.return_value.fetch_symbol.return_value = [record]
+            call_command(
+                "monitor_corporate_actions",
+                source="nse",
+                stdout=StringIO(),
+                stderr=StringIO(),
+            )
+
+        action = CorporateAction.objects.get(
+            owner=user,
+            action_type=CorporateActionType.CASH_DIVIDEND,
+            isin="INE062A01020",
+        )
+        self.assertEqual(action.resulting_security_name, "")
+        self.assertEqual(action.symbol, "SBIN")
+        self.assertEqual(action.cash_per_unit, Decimal("17.35"))
+
+
+
 class FilingClassificationTests(TestCase):
     def test_ignores_rights_issue_monitoring_report(self):
         filing = SimpleNamespace(
@@ -711,6 +768,7 @@ class NseCorporateActionsProviderTests(TestCase):
         record = normalize_nse_action({
             "symbol": "TRENT",
             "comp": "Trent Limited",
+            "isin": "INE849A01020",
             "series": "EQ",
             "subject": "Dividend - Rs 4 Per Share",
             "faceVal": 1,
@@ -721,6 +779,7 @@ class NseCorporateActionsProviderTests(TestCase):
         }, "TRENT")
         self.assertEqual(record["symbol"], "TRENT")
         self.assertEqual(record["company_name"], "Trent Limited")
+        self.assertEqual(record["isin"], "INE849A01020")
         self.assertEqual(record["purpose"], "Dividend - Rs 4 Per Share")
         self.assertEqual(record["ex_date"], date(2026, 6, 12))
         self.assertEqual(record["record_date"], date(2026, 6, 12))

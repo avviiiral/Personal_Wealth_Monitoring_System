@@ -11,6 +11,11 @@ from .base import NormalizedFiling
 
 logger = logging.getLogger(__name__)
 
+
+class FilingProviderNotConfigured(RuntimeError):
+    """Raised when an optional exchange feed has no configured source URL."""
+
+
 FIELD_ALIASES = {
     "company_name": ("company_name", "company", "companyName", "COMPANY NAME"),
     "symbol": ("symbol", "SYMBOL", "nse_symbol", "NSE SYMBOL"),
@@ -92,9 +97,9 @@ class ConfiguredExchangeFilingProvider:
 
     def fetch_filings(self, since):
         if not self.url:
-            raise RuntimeError(
+            raise FilingProviderNotConfigured(
                 f"{self.exchange} filing feed is not configured. "
-                f"Set EXCHANGE_FILING_FEED_URL_{self.exchange} or use a built-in provider."
+                f"Set EXCHANGE_FILING_FEED_URL_{self.exchange} to an authorised CSV/JSON feed."
             )
 
         response = requests.get(
@@ -237,34 +242,36 @@ class NSEFilingProvider:
                 # page only as a fallback; the source remains explicitly NSE.
                 filing_url = source_url
 
-            normalized = NormalizedFiling(
+            normalized_symbol = symbol.upper()
+            normalized_isin = str(
+                row.get("sm_isin") or row.get("isin") or ""
+            ).strip().upper()
+            if symbols and normalized_symbol not in {str(value).strip().upper() for value in symbols}:
+                continue
+            if isins and normalized_isin not in {str(value).strip().upper() for value in isins}:
+                continue
+
+            # NormalizedFiling is frozen. Assemble all source evidence before
+            # construction instead of mutating its details field afterwards.
+            normalized_details = "\n".join(filter(None, [
+                details,
+                f"ISIN: {normalized_isin}" if normalized_isin else "",
+                f"Exchange symbol: {normalized_symbol}" if normalized_symbol else "",
+            ]))
+            yield NormalizedFiling(
                 exchange="NSE",
                 company_name=company_name or symbol,
                 symbol=symbol,
-                isin=str(row.get("sm_isin") or row.get("isin") or "").strip().upper(),
+                isin=normalized_isin,
                 bse_code="",
                 filing_type=str(row.get("category") or row.get("filing_type") or "").strip(),
                 subject=subject,
-                details=details,
+                details=normalized_details,
                 filing_url=filing_url,
                 source_url=source_url,
                 external_filing_id=external_id,
                 published_at=published_at,
             )
-            normalized_symbol = symbol.upper()
-            normalized_isin = normalized.isin.upper()
-            if symbols and normalized_symbol not in {str(value).strip().upper() for value in symbols}:
-                continue
-            if isins and normalized_isin not in {str(value).strip().upper() for value in isins}:
-                continue
-            # Preserve the actual NSE JSON fields and original announcement
-            # evidence for downstream document parsing/identity review.
-            normalized.details = "\n".join(filter(None, [
-                details,
-                f"ISIN: {normalized_isin}" if normalized_isin else "",
-                f"Exchange symbol: {normalized_symbol}" if normalized_symbol else "",
-            ]))
-            yield normalized
 
 
 class BSEFilingProvider(ConfiguredExchangeFilingProvider):

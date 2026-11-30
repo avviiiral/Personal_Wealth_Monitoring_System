@@ -1,3 +1,6 @@
+from datetime import timedelta
+from unittest.mock import patch
+
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.utils import timezone
@@ -8,6 +11,7 @@ from watchlist.models import InvestmentProduct, ProductType, WatchListEntry
 from .models import Filing, FilingSeverity
 from .providers.base import NormalizedFiling
 from .providers.mock import MockFilingProvider
+from .providers.official import BSEFilingProvider, NSEFilingProvider
 from .services.classifier import classify
 from .services.material_change import detect_material_change
 from .services.pipeline import ingest_exchange_filings
@@ -204,6 +208,63 @@ class FilingMatchingTests(TestCase):
         self.assertEqual(assets, [])
 
 
+
+
+class NSEFilingProviderTests(TestCase):
+    def test_provider_builds_frozen_normalized_filing_without_mutation(self):
+        from unittest.mock import Mock
+
+        published_at = timezone.now()
+        payload = [{
+            "symbol": "INFY",
+            "sm_name": "Infosys Limited",
+            "sm_isin": "INE009A01021",
+            "desc": "Board meeting outcome",
+            "attchmntText": "The board approved the proposal.",
+            "attchmntFile": "https://example.com/filing.pdf",
+            "an_dt": published_at.isoformat(),
+            "seq_id": "NSE-123",
+            "category": "Corporate Announcement",
+        }]
+
+        class FakeResponse:
+            headers = {"content-type": "application/json"}
+            text = "[]"
+
+            def __init__(self, rows=None):
+                self.rows = rows or []
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.rows
+
+        class FakeSession:
+            def __init__(self):
+                self.headers = {}
+                self.get_calls = 0
+
+            def get(self, url, **kwargs):
+                self.get_calls += 1
+                if url == NSEFilingProvider.PAGE_URL:
+                    return FakeResponse()
+                return FakeResponse(payload)
+
+        session = FakeSession()
+        with patch("filing_intelligence.providers.official.requests.Session", return_value=session):
+            items = list(NSEFilingProvider().fetch_filings(published_at - timedelta(hours=1)))
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].isin, "INE009A01021")
+        self.assertEqual(
+            items[0].details,
+            "The board approved the proposal.\nISIN: INE009A01021\nExchange symbol: INFY",
+        )
+        self.assertEqual(items[0].external_filing_id, "NSE-123")
+        self.assertEqual(session.get_calls, 2)
+
+
 class FilingPipelineTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="filing-user", password="x")
@@ -319,6 +380,18 @@ class FilingPipelineTests(TestCase):
         )
 
         self.assertEqual(stats["provider_failures"], 1)
+
+    def test_unconfigured_bse_feed_is_skipped_not_counted_as_provider_failure(self):
+        with patch.dict("os.environ", {"EXCHANGE_FILING_FEED_URL_BSE": ""}):
+            stats = ingest_exchange_filings(
+                providers={"BSE": BSEFilingProvider()},
+                exchanges=["BSE"],
+                hours=24,
+            )
+
+        self.assertEqual(stats["provider_failures"], 0)
+        self.assertEqual(stats["providers_skipped"], 1)
+        self.assertEqual(stats["filings_fetched"], 0)
 
     def test_cross_source_same_event_creates_one_alert_and_two_sources(self):
         first = self.item(

@@ -115,6 +115,8 @@ class NseScanMatchingTests(TestCase):
         self.assertEqual(action.isin, "")
         self.assertEqual(action.metadata["source_isin"], "INE999Z01011")
         self.assertTrue(action.metadata["identity_match_required"])
+        self.assertTrue(action.metadata["provider_isin_conflict_review"])
+        self.assertEqual(action.metadata["resolved_isin"], HDFC_ISIN)
         reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
         self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")
         self.assertEqual(reconciliation.identity_match_method, "SYMBOL")

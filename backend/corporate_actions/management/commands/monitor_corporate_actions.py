@@ -267,10 +267,6 @@ class Command(BaseCommand):
             audit_events.append(audit)
             source_isin = provider_isin
             ex_date = event.get("ex_date")
-            non_identity_review_reasons = [
-                reason for reason in audit.get("review_reasons", [])
-                if not reason.startswith("Source ISIN unavailable;")
-            ]
             # A provider ISIN that conflicts with the held-symbol ISIN is
             # always provenance only, even if a separate symbol lookup succeeds.
             # Never allow a derived identifier to suppress this manual review.
@@ -278,6 +274,20 @@ class Command(BaseCommand):
                 source_isin and event.get("identity_conflict_review")
                 and event.get("symbol") and ex_date
             )
+            # The audit correctly marks an ISIN conflict as MANUAL_REVIEW.
+            # That one reason is the reason for this approval workflow, not a
+            # blocker to persisting the event. Keep every other validation
+            # reason (ambiguous ratio, missing ex-date, NCRPS, etc.) blocking.
+            non_identity_review_reasons = [
+                reason for reason in audit.get("review_reasons", [])
+                if not reason.startswith("Source ISIN unavailable;")
+                and not (
+                    identity_conflict_review
+                    and reason.startswith("Source ISIN ")
+                    and "differs from portfolio ISIN" in reason
+                    and "manual identity review is required" in reason
+                )
+            ]
             resolved_isin = str(event.get("resolved_isin") or "").strip().upper()
             symbol_derived_match = bool(
                 not source_isin and resolved_isin

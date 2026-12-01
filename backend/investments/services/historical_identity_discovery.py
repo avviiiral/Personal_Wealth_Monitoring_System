@@ -19,7 +19,10 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from investments.models import (\n    Asset, SecurityIdentifierMapping, SecurityIdentityDiscoveryCheckpoint,\n    SecurityIdentifierRelationship,\n)
+from investments.models import (
+    Asset, SecurityIdentifierMapping, SecurityIdentityDiscoveryCheckpoint,
+    SecurityIdentifierRelationship,
+)
 
 logger = logging.getLogger(__name__)
 

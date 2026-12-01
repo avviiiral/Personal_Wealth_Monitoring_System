@@ -256,8 +256,10 @@ class Command(BaseCommand):
 
         def persist_event(event, source_name, source_reference, metadata):
             nonlocal created, updated, matched, skipped
+            # Never fall back to event["isin"]: it may be a symbol-derived
+            # resolved ISIN rather than the exchange's original identifier.
             provider_isin = str(
-                event.get("provider_isin") or event.get("source_isin") or event.get("isin")
+                event.get("provider_isin") or event.get("source_isin")
                 or (event.get("raw") or {}).get("isin") or ""
             ).strip().upper()
             event = {**event, "source_isin": provider_isin}

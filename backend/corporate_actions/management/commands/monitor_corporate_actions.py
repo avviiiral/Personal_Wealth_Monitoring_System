@@ -271,8 +271,11 @@ class Command(BaseCommand):
             # always provenance only, even if a separate symbol lookup succeeds.
             # Never allow a derived identifier to suppress this manual review.
             identity_conflict_review = bool(
-                source_isin and event.get("identity_conflict_review")
-                and event.get("symbol") and ex_date
+                source_isin
+                and audit.get("isin_mismatch")
+                and event.get("identity_conflict_review")
+                and event.get("symbol")
+                and ex_date
             )
             # The audit correctly marks an ISIN conflict as MANUAL_REVIEW.
             # That one reason is the reason for this approval workflow, not a

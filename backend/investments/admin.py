@@ -215,3 +215,35 @@ class PortfolioPositionAdmin(admin.ModelAdmin):
         "asset__symbol",
         "asset__isin",
     )
+
+from .models import SecurityIdentifierMapping, SecurityIdentifierRelationship, SecurityIdentityDiscoveryCheckpoint
+
+
+@admin.register(SecurityIdentifierMapping)
+class SecurityIdentifierMappingAdmin(admin.ModelAdmin):
+    list_display = ("identifier_type", "identifier_value", "asset", "exchange",
+                    "valid_from", "valid_to", "verification_status", "confidence", "source")
+    list_filter = ("identifier_type", "exchange", "verification_status", "source")
+    search_fields = ("identifier_value", "asset__name", "asset__isin", "source_reference")
+    readonly_fields = ("discovered_at", "created_at", "updated_at", "source_document_hash")
+    ordering = ("verification_status", "identifier_type", "identifier_value")
+
+
+@admin.register(SecurityIdentifierRelationship)
+class SecurityIdentifierRelationshipAdmin(admin.ModelAdmin):
+    list_display = ("from_identifier", "to_identifier", "relationship_type",
+                    "asset", "effective_date", "review_status", "reviewed_by")
+    list_filter = ("relationship_type", "review_status", "identifier_type")
+    search_fields = ("from_identifier", "to_identifier", "asset__name", "source_reference")
+    readonly_fields = ("source_document_hash", "reviewed_at", "created_at", "updated_at")
+    ordering = ("review_status", "-effective_date")
+
+
+@admin.register(SecurityIdentityDiscoveryCheckpoint)
+class SecurityIdentityDiscoveryCheckpointAdmin(admin.ModelAdmin):
+    list_display = ("provider", "scope", "last_success_at", "last_window_start",
+                    "last_window_end", "updated_at")
+    list_filter = ("provider",)
+    search_fields = ("provider", "scope", "last_error")
+    readonly_fields = ("provider", "scope", "last_success_at", "last_window_start",
+                       "last_window_end", "last_error", "metadata", "updated_at")

@@ -269,6 +269,11 @@ class HistoricalIdentityDiscoveryService:
             return "rejected"
         if item.identifier_value == "UNVERIFIED":
             return "rejected"
+        # Discovery providers may only stage evidence. VERIFIED status is
+        # reserved for review_mapping() or discover_from_document(), both of
+        # which require explicit dated evidence and a source reference.
+        if item.verification_status == "VERIFIED":
+            return "rejected"
         conflict = SecurityIdentifierMapping.objects.filter(
             identifier_type=item.identifier_type, identifier_value__iexact=item.identifier_value,
             exchange=item.exchange or "", verification_status="VERIFIED").exclude(asset_id=item.asset_id)
@@ -289,15 +294,6 @@ class HistoricalIdentityDiscoveryService:
                                   "verification_status": "CONFLICT",
                                   "confidence": item.confidence, "evidence": item.evidence or {}})
             return "conflict"
-        if item.verification_status == "VERIFIED":
-            overlap = SecurityIdentifierMapping.objects.filter(
-                asset_id=item.asset_id, identifier_type=item.identifier_type,
-                exchange=item.exchange or "", verification_status="VERIFIED",
-            ).exclude(identifier_value__iexact=item.identifier_value)
-            if overlap.exists():
-                if not dry_run:
-                    overlap.update(verification_status="CONFLICT")
-                return "conflict"
         if dry_run:
             return "would_create"
         try:
@@ -307,7 +303,7 @@ class HistoricalIdentityDiscoveryService:
                 defaults={"exchange": item.exchange, "valid_to": item.valid_to,
                           "source_reference": item.source_reference,
                           "source_document_hash": item.document_hash,
-                          "verification_status": item.verification_status,
+                          "verification_status": "PENDING",
                           "confidence": item.confidence, "evidence": item.evidence or {}})
             return "created"
         except IntegrityError:

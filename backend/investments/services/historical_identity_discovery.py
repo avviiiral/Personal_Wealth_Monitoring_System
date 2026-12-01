@@ -345,15 +345,15 @@ class HistoricalIdentityDiscoveryService:
         from investments.models import SecurityIdentifierMapping
         with db_transaction.atomic():
             mapping = SecurityIdentifierMapping.objects.select_for_update().get(pk=mapping_id)
-            if verified and (not valid_from or not valid_to or not evidence_reference):
-                raise ValueError("Verification requires valid_from, valid_to and an official source reference.")
+            if verified and (not valid_from or not evidence_reference):
+                raise ValueError("Verification requires valid_from and an official source reference.")
             if verified and (not str(evidence_reference).startswith("https://")
                              or not mapping.source_document_hash):
                 raise ValueError("Verification requires an HTTPS reference and captured source document hash.")
             if verified and mapping.identifier_type == "ISIN":
                 if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", mapping.identifier_value):
                     raise ValueError("Identifier does not satisfy the ISIN format.")
-            if verified and valid_to < valid_from:
+            if verified and valid_to is not None and valid_to < valid_from:
                 raise ValueError("valid_to must not precede valid_from.")
             mapping.verification_status = "VERIFIED" if verified else "REJECTED"
             if valid_from:

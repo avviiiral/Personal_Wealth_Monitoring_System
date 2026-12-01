@@ -234,6 +234,8 @@ class SecurityIdentifierRelationshipAdmin(admin.ModelAdmin):
     list_display = ("from_identifier", "to_identifier", "relationship_type",
                     "asset", "effective_date", "review_status", "reviewed_by")
     list_filter = ("relationship_type", "review_status", "identifier_type")
+    readonly_fields = ("review_status", "reviewed_by", "reviewed_at",
+                       "source_document_hash", "created_at", "updated_at")
     search_fields = ("from_identifier", "to_identifier", "asset__name", "source_reference")
     readonly_fields = ("source_document_hash", "reviewed_at", "created_at", "updated_at")
     ordering = ("review_status", "-effective_date")

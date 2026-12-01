@@ -166,13 +166,70 @@ class NseScanMatchingTests(TestCase):
             call_command("audit_corporate_action_matching", stdout=out)
         report = out.getvalue()
         self.assertIn("NSE events: 2", report)
-        self.assertIn("matched holdings now: 0", report)
-        self.assertIn("provider ISIN dropped: 1", report)
+        self.assertIn("verified held matches (exact provider ISIN): 1", report)
+        self.assertIn("identity review required: 1", report)
         self.assertIn("symbol stored with .NS suffix", report)
         self.assertIn("would match with nse_identity_matching=true: 2", report)
         self.assertEqual(counts_before, (CorporateAction.objects.count(), CorporateActionReconciliation.objects.count(),
                                          Transaction.objects.count()))
 
+
+
+    def test_audit_rejects_conflicting_provider_isin_and_ignores_unheld_name_candidate(self):
+        Asset.objects.create(
+            owner=self.user, family=self.family, name="HDFC Bank Limited",
+            category=AssetCategory.STOCK, symbol="UNHELD", isin="INE000U01011",
+            currency="INR", is_active=True,
+        )
+        conflict = normalize_nse_action(nse_row(isin="INE999Z01011"), "HDFCBANK")
+        out = StringIO()
+        with patch(
+            "corporate_actions.providers.nse.NseCorporateActionsProvider.fetch_symbol",
+            return_value=[conflict],
+        ):
+            call_command("audit_corporate_action_matching", stdout=out)
+        report = out.getvalue()
+        self.assertIn("verified held matches (exact provider ISIN): 0", report)
+        self.assertIn("identity conflicts: 1", report)
+        self.assertIn("identity review required: 0", report)
+
+    def test_audit_does_not_match_provider_isin_against_unrelated_held_asset(self):
+        unrelated = Asset.objects.create(
+            owner=self.user, family=self.family, name="Unrelated Holding",
+            category=AssetCategory.STOCK, symbol="OTHER.NS",
+            isin="INE999Z01011", currency="INR", is_active=True,
+        )
+        Holding.objects.create(
+            owner=self.user, family=self.family, asset=unrelated, quantity=Decimal("5")
+        )
+        conflict = normalize_nse_action(nse_row(isin="INE999Z01011"), "HDFCBANK")
+        out = StringIO()
+        with patch(
+            "corporate_actions.providers.nse.NseCorporateActionsProvider.fetch_symbol",
+            side_effect=lambda symbol, *args: [conflict] if symbol == "HDFCBANK" else [],
+        ):
+            call_command("audit_corporate_action_matching", stdout=out)
+        self.assertIn("identity conflicts: 1", out.getvalue())
+        self.assertIn("would match with nse_identity_matching=true: 0", out.getvalue())
+
+    def test_audit_reports_ambiguous_when_held_candidates_have_multiple_isins(self):
+        duplicate = Asset.objects.create(
+            owner=self.user, family=self.family, name="HDFC Bank Alternate",
+            category=AssetCategory.STOCK, symbol="HDFCBANK",
+            isin="INE000X01011", currency="INR", is_active=True,
+        )
+        Holding.objects.create(
+            owner=self.user, family=self.family, asset=duplicate, quantity=Decimal("3")
+        )
+        out = StringIO()
+        with patch(
+            "corporate_actions.providers.nse.NseCorporateActionsProvider.fetch_symbol",
+            return_value=[normalize_nse_action(nse_row(), "HDFCBANK")],
+        ):
+            call_command("audit_corporate_action_matching", stdout=out)
+        self.assertIn("identity review required: 1", out.getvalue())
+        self.assertIn("multiple ISINs are present", out.getvalue())
+        self.assertIn("would match with nse_identity_matching=true: 0", out.getvalue())
 
     def test_dry_run_with_an_isin_less_nse_event_does_not_crash(self):
         # Previously raised UnboundLocalError (a local "import Q" shadowed the

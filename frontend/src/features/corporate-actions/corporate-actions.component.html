@@ -1,24 +1,24 @@
 <section class="corporate-actions-page">
   <header class="page-header"><div><p class="eyebrow">PORTFOLIO INTELLIGENCE</p><h1>Corporate Actions</h1>
-    <p class="subtitle">Monitor bonus issue announcements and reconcile eligible holdings against your portfolio. Nothing is booked until you accept.</p></div>
+    <p class="subtitle">Review corporate actions, resolve security identity matches, and approve portfolio adjustments. Identity approval never books transactions.</p></div>
     <button class="refresh-button" type="button" (click)="load()" [disabled]="loading">↻ Refresh</button>
   </header>
   <div class="summary-grid">
-    <article class="summary-card"><span>Total bonus notifications</span><strong>{{total}}</strong><small>Across your portfolio exposures</small></article>
-    <article class="summary-card"><span>Bonuses needing a decision</span><strong>{{pendingCount}}</strong><small>Pending, identity or manual review</small></article>
-    <article class="summary-card"><span>Direct bonus exposure</span><strong>{{directCount}}</strong><small>Positions in your own ledger</small></article>
-    <article class="summary-card"><span>Indirect bonus exposure</span><strong>{{indirectCount}}</strong><small>Mutual-fund / PMS holdings</small></article>
+    <article class="summary-card"><span>Total corporate-action notifications</span><strong>{{total}}</strong><small>Across your portfolio exposures</small></article>
+    <article class="summary-card"><span>Actions needing a decision</span><strong>{{pendingCount}}</strong><small>Pending, identity or manual review</small></article>
+    <article class="summary-card"><span>Direct portfolio exposure</span><strong>{{directCount}}</strong><small>Positions in your own ledger</small></article>
+    <article class="summary-card"><span>Indirect fund / PMS exposure</span><strong>{{indirectCount}}</strong><small>Mutual-fund / PMS holdings</small></article>
   </div>
-  <nav class="filter-bar" aria-label="Filter bonus notifications">
+  <nav class="filter-bar" aria-label="Filter corporate-action notifications">
     <button *ngFor="let filter of filters" type="button" [class.active]="selectedFilter===filter.value"
       (click)="selectFilter(filter.value)">{{filter.label}}</button>
   </nav>
-  <div class="state-panel" *ngIf="loading">Loading bonus notifications…</div>
+  <div class="state-panel" *ngIf="loading">Loading corporate-action notifications…</div>
   <div class="error-panel" *ngIf="error" role="alert">{{error}}</div>
   <div class="success-panel" *ngIf="message&&!error" role="status">{{message}}</div>
   <div class="state-panel" *ngIf="!loading&&!error&&items.length===0">
-    <strong>No bonus notifications</strong>
-    <p>Matched bonus announcements appear here after the monitoring run or <code>reconcile_uploaded_corporate_actions</code>.</p>
+    <strong>No corporate action notifications</strong>
+    <p>Matched exchange announcements appear here after the monitoring run or <code>reconcile_uploaded_corporate_actions</code>.</p>
   </div>
   <div class="action-list" *ngIf="!loading&&items.length">
     <article class="action-card" *ngFor="let item of items;trackBy:trackById">
@@ -54,9 +54,7 @@
       </section>
 
       <section class="identity-review" *ngIf="item.reconciliation.status==='PENDING_USER_APPROVAL'">
-        <div><strong>Confirm security identity</strong><p>The provider did not supply a verified ISIN. PWMS found exact {{item.reconciliation.identity_match_method|lowercase}} candidate matches.
-          <ng-container *ngIf="!isTender(item.action.action_type)">Approving a holding books the entitlement for it; nothing is created otherwise.</ng-container>
-          <ng-container *ngIf="isTender(item.action.action_type)">Approving a holding turns this into a buyback request; you then enter the shares accepted. Nothing is booked on approval.</ng-container></p></div>
+        <div><strong>Confirm security identity</strong><p>The provider did not supply a verified ISIN. PWMS found exact {{item.reconciliation.identity_match_method|lowercase}} candidate matches. Approving confirms only the security identity. It does not create or change any ledger transaction. Review the recalculated impact and use the separate Accept and book action only after checking the proposal.</p></div>
         <div class="candidate-list" *ngIf="item.reconciliation.candidate_assets.length;else noCandidates">
           <label *ngFor="let candidate of item.reconciliation.candidate_assets" class="candidate-option">
             <input type="radio" [name]="'candidate-'+item.id" [value]="candidate.id"

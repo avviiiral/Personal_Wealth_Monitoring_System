@@ -17,7 +17,8 @@ from .models import (
 )
 from .services import quantity_multiplier, resolve_corporate_action_candidates, discover_exposures_and_reconcile, decide_missing_isin_reconciliation, discover_symbol_name_candidates
 from .management.commands.monitor_corporate_actions import (
-    build_symbol_isin_map, classify_filing, classify_exchange_action, extract_event_dates,
+    build_symbol_isin_map, resolve_nse_symbol_for_asset,
+    classify_filing, classify_exchange_action, extract_event_dates,
 )
 from .providers.nse import normalize_nse_action, normalize_nse_symbol
 from users.models import FamilyGroup, FamilyMembership, Role
@@ -589,30 +590,6 @@ class CorporateActionMonitorPersistenceTests(TestCase):
             quantity=Decimal("10"),
             current_value=Decimal("6000"),
         )
-<<<<<<< HEAD
-        record = normalize_nse_action({
-            "symbol": "SBIN",
-            "comp": "State Bank of India",
-            "isin": "INE062A01020",
-            "series": "EQ",
-            "subject": "Dividend - Rs. 17.35 per share",
-            "exDate": "15-May-2026",
-            "recDate": "16-May-2026",
-            "payDate": "-",
-            "faceVal": 1,
-        }, "SBIN")
-
-        with patch(
-            "corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider"
-        ) as provider_class:
-            provider_class.return_value.fetch_symbol.return_value = [record]
-            call_command(
-                "monitor_corporate_actions",
-                source="nse",
-                stdout=StringIO(),
-                stderr=StringIO(),
-            )
-=======
         # This test covers persistence when the opt-in matching feature is enabled.
         with patch("corporate_actions.identity.get_pwms_config", return_value=True):
             record = normalize_nse_action({
@@ -637,7 +614,6 @@ class CorporateActionMonitorPersistenceTests(TestCase):
                     stdout=StringIO(),
                     stderr=StringIO(),
                 )
->>>>>>> 361548df4db68b54a4ff8e11f9c434bd4e15e171
 
         action = CorporateAction.objects.get(
             owner=user,
@@ -648,6 +624,47 @@ class CorporateActionMonitorPersistenceTests(TestCase):
         self.assertEqual(action.symbol, "SBIN")
         self.assertEqual(action.cash_per_unit, Decimal("17.35"))
 
+    def test_monitor_resolves_blank_asset_symbol_from_isin(self):
+        user = User.objects.create_user(
+            username="trent-symbol-resolution",
+            password="test-password",
+        )
+        asset = Asset.objects.create(
+            owner=user,
+            name="TRENT LTD",
+            category=AssetCategory.STOCK,
+            symbol=None,
+            isin="INE849A01020",
+        )
+        Holding.objects.create(
+            owner=user,
+            asset=asset,
+            quantity=Decimal("1851"),
+            current_value=Decimal("0"),
+        )
+
+        with patch(
+            "market_data.services.security_resolver.SecurityResolver.resolve_from_isin",
+            return_value="TRENT.NS",
+        ) as resolver:
+            with patch(
+                "corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider"
+            ) as provider_class:
+                provider_class.return_value.fetch_symbol.return_value = []
+                call_command(
+                    "monitor_corporate_actions",
+                    source="nse",
+                    dry_run=True,
+                    stdout=StringIO(),
+                    stderr=StringIO(),
+                )
+
+        resolver.assert_called_once_with("INE849A01020")
+        provider_class.return_value.fetch_symbol.assert_called_once()
+        self.assertEqual(
+            provider_class.return_value.fetch_symbol.call_args.args[0],
+            "TRENT",
+        )
 
 
 class FilingClassificationTests(TestCase):
@@ -786,6 +803,14 @@ class NseCorporateActionsProviderTests(TestCase):
             {"TRENT": "INE849A01020"},
         )
 
+    def test_isin_resolution_accepts_only_nse_qualified_symbols(self):
+        bse_asset = SimpleNamespace(symbol=None, isin="INE849A01020")
+        with patch(
+            "market_data.services.security_resolver.SecurityResolver.resolve_from_isin",
+            return_value="TRENT.BO",
+        ):
+            self.assertIsNone(resolve_nse_symbol_for_asset(bse_asset))
+
     def test_normalizes_nse_symbol_suffix(self):
         self.assertEqual(normalize_nse_symbol("AARTIPHARM.NS"), "AARTIPHARM")
         self.assertEqual(normalize_nse_symbol("aartiPharm"), "AARTIPHARM")
@@ -810,12 +835,8 @@ class NseCorporateActionsProviderTests(TestCase):
             record = normalize_nse_action(source_row, "TRENT")
         self.assertEqual(record["symbol"], "TRENT")
         self.assertEqual(record["company_name"], "Trent Limited")
-<<<<<<< HEAD
-        self.assertEqual(record["isin"], "INE849A01020")
-=======
         self.assertEqual(record["provider_isin"], "INE849A01020")
         self.assertEqual(record["isin"], "")
->>>>>>> 361548df4db68b54a4ff8e11f9c434bd4e15e171
         self.assertEqual(record["purpose"], "Dividend - Rs 4 Per Share")
         self.assertEqual(record["ex_date"], date(2026, 6, 12))
         self.assertEqual(record["record_date"], date(2026, 6, 12))

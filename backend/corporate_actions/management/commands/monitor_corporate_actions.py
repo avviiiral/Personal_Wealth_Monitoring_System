@@ -71,11 +71,36 @@ def classify_exchange_action(purpose):
     matches = [kind for kind, terms in rules if any(term in text for term in terms)]
     return matches[0] if len(matches) == 1 else None
 
-def build_symbol_isin_map(assets):
-    """Map an NSE symbol only when held assets resolve it to one unambiguous ISIN."""
+def resolve_nse_symbol_for_asset(asset):
+    """
+    Resolve a held asset to an NSE symbol using its stored symbol or exact ISIN.
+    Company-name/fuzzy matching is deliberately not used here.
+    """
+    symbol = normalize_nse_symbol(asset.symbol)
+    if symbol:
+        # A BSE-qualified or otherwise exchange-qualified symbol is not an NSE symbol.
+        return None if "." in symbol else symbol
+
+    isin = (asset.isin or "").strip().upper()
+    if not isin:
+        return None
+
+    from market_data.services.security_resolver import SecurityResolver
+
+    resolved = str(SecurityResolver.resolve_from_isin(isin) or "").strip().upper()
+    if not resolved.endswith(".NS"):
+        return None
+    return normalize_nse_symbol(resolved)
+
+
+def build_symbol_isin_map(assets, symbol_by_asset=None):
+    """Map NSE symbols only when held assets resolve to one unambiguous ISIN."""
     symbol_isins = {}
     for asset in assets:
-        symbol = normalize_nse_symbol(asset.symbol)
+        symbol = (
+            (symbol_by_asset or {}).get(asset.pk)
+            or resolve_nse_symbol_for_asset(asset)
+        )
         isin = (asset.isin or "").strip().upper()
         if symbol and isin:
             symbol_isins.setdefault(symbol, set()).add(isin)
@@ -172,19 +197,30 @@ class Command(BaseCommand):
         nse_symbols = set()
         if options["source"] in {"nse", "both"}:
             nse_range_start = since or (timezone.localdate() - timedelta(days=int(cfg.get("nse_history_days", 365))))
-            held_assets = list(Asset.objects.filter(
-                is_active=True,
-                category=AssetCategory.STOCK,
-                symbol__isnull=False,
-                symbol__gt="",
-                holding__quantity__gt=0,
-            ).select_related("holding"))
-            nse_symbols = {
-                normalize_nse_symbol(asset.symbol)
-                for asset in held_assets
-                if asset.symbol and asset.symbol.strip()
-            }
-            symbol_isin_map = build_symbol_isin_map(held_assets)
+            held_assets = list(
+                Asset.objects.filter(
+                    is_active=True,
+                    category=AssetCategory.STOCK,
+                    holding__quantity__gt=0,
+                )
+                .filter(
+                    Q(symbol__isnull=False, symbol__gt="")
+                    | Q(isin__isnull=False, isin__gt="")
+                )
+                .select_related("holding")
+                .distinct()
+            )
+            symbol_by_asset = {}
+            for asset in held_assets:
+                symbol = resolve_nse_symbol_for_asset(asset)
+                if symbol:
+                    symbol_by_asset[asset.pk] = symbol
+
+            nse_symbols = set(symbol_by_asset.values())
+            symbol_isin_map = build_symbol_isin_map(
+                held_assets,
+                symbol_by_asset=symbol_by_asset,
+            )
             if nse_symbols:
                 nse_provider = NseCorporateActionsProvider(
                     timeout_seconds=cfg.get("nse_timeout_seconds", 20),

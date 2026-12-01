@@ -271,12 +271,18 @@ class Command(BaseCommand):
                 reason for reason in audit.get("review_reasons", [])
                 if not reason.startswith("Source ISIN unavailable;")
             ]
-            # A provider ISIN that conflicts with the currently held ISIN is
-            # provenance only. Keep the event eligible for exact symbol/name
-            # approval; never use the conflicting value as a trusted ISIN.
+            # A provider ISIN that conflicts with the held-symbol ISIN is
+            # always provenance only, even if a separate symbol lookup succeeds.
+            # Never allow a derived identifier to suppress this manual review.
             identity_conflict_review = bool(
                 source_isin and event.get("identity_conflict_review")
                 and event.get("symbol") and ex_date
+            )
+            resolved_isin = str(event.get("resolved_isin") or "").strip().upper()
+            symbol_derived_match = bool(
+                not source_isin and resolved_isin
+                and event.get("identity_match_method") not in (None, "", SOURCE_ISIN)
+                and nse_identity_matching_enabled()
             )
             missing_isin_candidate = bool(
                 (not source_isin or identity_conflict_review)
@@ -290,10 +296,12 @@ class Command(BaseCommand):
                 skipped += 1
                 return
 
-            # For missing source ISIN, persist only the provider identity (empty ISIN)
-            # and let each owner's exact symbol/name candidate require explicit approval.
-            # A symbol-derived portfolio ISIN is never copied into CorporateAction.isin.
-            isin = "" if identity_conflict_review else source_isin
+            # A unique symbol-derived ISIN is trusted only when the provider
+            # supplied no ISIN and opt-in identity matching is enabled. A provider
+            # conflict always takes the explicit-approval path.
+            isin = "" if identity_conflict_review else (
+                resolved_isin if symbol_derived_match else source_isin
+            )
             identity = isin or (event.get("symbol") or "").strip().upper()
             if not identity:
                 skipped += 1
@@ -412,15 +420,17 @@ class Command(BaseCommand):
                 derived_isin = derived_isin or ""
                 if derived_isin:
                     match_method = outcome
+            # A provider-supplied identifier that disagrees with held-asset
+            # identity always requires review; symbol lookup cannot override it.
             identity_conflict_review = bool(
-                source_isin and resolved_isin and source_isin != resolved_isin and not derived_isin
+                source_isin and resolved_isin and source_isin != resolved_isin
             )
             if (not source_isin and not derived_isin) or identity_conflict_review:
                 missing_isin_symbols.append(record.get("symbol") or "?")
             event = {
                 **record, "isin": source_isin or derived_isin, "source_isin": source_isin,
                 "resolved_isin": derived_isin or resolved_isin,
-                "source_isin_required": not bool(derived_isin),
+                "source_isin_required": not bool(derived_isin) and not bool(source_isin),
                 "identity_conflict_review": identity_conflict_review,
                 "action_type": action_type, "identity_match_method": match_method,
             }

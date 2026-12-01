@@ -110,7 +110,7 @@ class NseScanMatchingTests(TestCase):
     def test_provider_isin_without_a_verified_held_match_requires_identity_review(self):
         # The provider ISIN is retained as provenance, but must not be trusted
         # as the portfolio identity when it cannot be confirmed against a held asset.
-        self._scan([nse_row()])
+        self._scan([nse_row(isin="INE999Z01011")])
         action = CorporateAction.objects.get()
         self.assertEqual(action.isin, "")
         self.assertEqual(action.metadata["source_isin"], HDFC_ISIN)

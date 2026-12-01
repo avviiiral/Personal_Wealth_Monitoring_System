@@ -589,6 +589,7 @@ class CorporateActionMonitorPersistenceTests(TestCase):
             quantity=Decimal("10"),
             current_value=Decimal("6000"),
         )
+<<<<<<< HEAD
         record = normalize_nse_action({
             "symbol": "SBIN",
             "comp": "State Bank of India",
@@ -611,6 +612,32 @@ class CorporateActionMonitorPersistenceTests(TestCase):
                 stdout=StringIO(),
                 stderr=StringIO(),
             )
+=======
+        # This test covers persistence when the opt-in matching feature is enabled.
+        with patch("corporate_actions.identity.get_pwms_config", return_value=True):
+            record = normalize_nse_action({
+                "symbol": "SBIN",
+                "comp": "State Bank of India",
+                "isin": "INE062A01020",
+                "series": "EQ",
+                "subject": "Dividend - Rs. 17.35 per share",
+                "exDate": "15-May-2026",
+                "recDate": "16-May-2026",
+                "payDate": "-",
+                "faceVal": 1,
+            }, "SBIN")
+
+            with patch(
+                "corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider"
+            ) as provider_class:
+                provider_class.return_value.fetch_symbol.return_value = [record]
+                call_command(
+                    "monitor_corporate_actions",
+                    source="nse",
+                    stdout=StringIO(),
+                    stderr=StringIO(),
+                )
+>>>>>>> 361548df4db68b54a4ff8e11f9c434bd4e15e171
 
         action = CorporateAction.objects.get(
             owner=user,
@@ -765,7 +792,7 @@ class NseCorporateActionsProviderTests(TestCase):
         self.assertEqual(normalize_nse_symbol(""), "")
 
     def test_normalizes_nse_corporate_action_table_fields(self):
-        record = normalize_nse_action({
+        source_row = {
             "symbol": "TRENT",
             "comp": "Trent Limited",
             "isin": "INE849A01020",
@@ -776,15 +803,28 @@ class NseCorporateActionsProviderTests(TestCase):
             "recDate": "12-Jun-2026",
             "bcStartDate": "-",
             "bcEndDate": "-",
-        }, "TRENT")
+        }
+        # Preserve the source ISIN for audit, but do not use it for matching
+        # unless the explicit identity-matching feature is enabled.
+        with patch("corporate_actions.identity.get_pwms_config", return_value=False):
+            record = normalize_nse_action(source_row, "TRENT")
         self.assertEqual(record["symbol"], "TRENT")
         self.assertEqual(record["company_name"], "Trent Limited")
+<<<<<<< HEAD
         self.assertEqual(record["isin"], "INE849A01020")
+=======
+        self.assertEqual(record["provider_isin"], "INE849A01020")
+        self.assertEqual(record["isin"], "")
+>>>>>>> 361548df4db68b54a4ff8e11f9c434bd4e15e171
         self.assertEqual(record["purpose"], "Dividend - Rs 4 Per Share")
         self.assertEqual(record["ex_date"], date(2026, 6, 12))
         self.assertEqual(record["record_date"], date(2026, 6, 12))
         self.assertIsNone(record["book_closure_start"])
         self.assertIn("symbol=TRENT", record["source_url"])
+        with patch("corporate_actions.identity.get_pwms_config", return_value=True):
+            matched_record = normalize_nse_action(source_row, "TRENT")
+        self.assertEqual(matched_record["provider_isin"], "INE849A01020")
+        self.assertEqual(matched_record["isin"], "INE849A01020")
 
     def test_classifies_nse_purpose_wording(self):
         self.assertEqual(

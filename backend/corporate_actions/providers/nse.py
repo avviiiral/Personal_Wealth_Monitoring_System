@@ -37,13 +37,20 @@ def parse_nse_date(value):
 
 
 def normalize_nse_action(row, requested_symbol):
+    from corporate_actions.identity import nse_identity_matching_enabled
+
+    provider_isin = str(row.get("isin") or row.get("ISIN") or "").strip().upper()
     symbol = str(row.get("symbol") or requested_symbol).strip().upper()
     purpose = str(row.get("subject") or row.get("purpose") or "").strip()
     return {
         "exchange": "NSE",
         "symbol": symbol,
         "company_name": str(row.get("comp") or row.get("companyName") or "").strip(),
-        "isin": str(row.get("isin") or row.get("ISIN") or "").strip().upper(),
+        # Retain the source value for audits regardless of matching settings.
+        "provider_isin": provider_isin,
+        # Existing behaviour stays opt-in: source ISIN is used to match only
+        # when corporate_actions.nse_identity_matching is enabled.
+        "isin": provider_isin if nse_identity_matching_enabled() else "",
         "resulting_security_name": str(
             row.get("resulting_security_name") or row.get("resultingSecurityName") or ""
         ).strip(),
@@ -60,7 +67,6 @@ def normalize_nse_action(row, requested_symbol):
         "status": "",
         "raw": row,
     }
-
 
 class NseCorporateActionsProvider:
     def __init__(self, timeout_seconds=20, max_response_bytes=5_000_000, request_delay_seconds=0.25):

@@ -113,7 +113,7 @@ class NseScanMatchingTests(TestCase):
         self._scan([nse_row(isin="INE999Z01011")])
         action = CorporateAction.objects.get()
         self.assertEqual(action.isin, "")
-        self.assertEqual(action.metadata["source_isin"], HDFC_ISIN)
+        self.assertEqual(action.metadata["source_isin"], "INE999Z01011")
         self.assertTrue(action.metadata["identity_match_required"])
         reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
         self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")

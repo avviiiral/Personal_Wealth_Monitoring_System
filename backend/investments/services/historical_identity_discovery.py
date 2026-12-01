@@ -19,7 +19,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from investments.models import Asset, SecurityIdentifierMapping, SecurityIdentityDiscoveryCheckpoint
+from investments.models import (\n    Asset, SecurityIdentifierMapping, SecurityIdentityDiscoveryCheckpoint,\n    SecurityIdentifierRelationship,\n)
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +259,31 @@ class HistoricalIdentityDiscoveryService:
                     "mapping": matches[0], "method": "HISTORICAL_IDENTIFIER"}
         if len(assets) > 1:
             return {"status": "CONFLICT", "asset": None, "candidates": list(assets.values())}
+
+        # Only a verified identifier-change edge can connect historical ISINs.
+        # Merger/demerger/spin-off/conversion edges deliberately never collapse
+        # two distinct securities into one identity.
+        if identifier_type == "ISIN" and event_date:
+            edges = SecurityIdentifierRelationship.objects.filter(
+                from_identifier__iexact=value, identifier_type="ISIN",
+                review_status="VERIFIED", effective_date__lte=event_date,
+                relationship_type__in=["IDENTIFIER_CHANGE", "NAME_CHANGE"],
+            ).select_related("asset")
+            by_asset = {edge.asset_id: edge for edge in edges}
+            if len(by_asset) > 1:
+                return {"status": "CONFLICT", "asset": None,
+                        "candidates": [edge.asset for edge in by_asset.values()]}
+            if len(by_asset) == 1:
+                edge = next(iter(by_asset.values()))
+                target_mapping = SecurityIdentifierMapping.objects.filter(
+                    asset_id=edge.asset_id, identifier_type="ISIN",
+                    verification_status="VERIFIED",
+                    valid_from__isnull=False, valid_from__lte=event_date,
+                ).filter(Q(valid_to__isnull=True) | Q(valid_to__gte=event_date)).first()
+                if target_mapping:
+                    return {"status": "MATCHED", "asset": edge.asset,
+                            "mapping": target_mapping, "relationship": edge,
+                            "method": "VERIFIED_IDENTIFIER_RELATIONSHIP"}
         return {"status": "UNRESOLVED", "asset": None}
 
     @classmethod
@@ -318,6 +343,12 @@ class HistoricalIdentityDiscoveryService:
         mapping = SecurityIdentifierMapping.objects.select_for_update().get(pk=mapping_id)
         if verified and (not valid_from or not valid_to or not evidence_reference):
             raise ValueError("Verification requires valid_from, valid_to and an official source reference.")
+        if verified and (not str(evidence_reference).startswith("https://")
+                         or not mapping.source_document_hash):
+            raise ValueError("Verification requires an HTTPS reference and captured source document hash.")
+        if verified and mapping.identifier_type == "ISIN":
+            if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", mapping.identifier_value):
+                raise ValueError("Identifier does not satisfy the ISIN format.")
         if verified and valid_to < valid_from:
             raise ValueError("valid_to must not precede valid_from.")
         with db_transaction.atomic():
@@ -337,6 +368,59 @@ class HistoricalIdentityDiscoveryService:
             mapping.save(update_fields=["verification_status", "valid_from", "valid_to",
                                         "source_reference", "evidence", "updated_at"])
         return mapping
+
+    @classmethod
+    def create_relationship(cls, *, asset, from_identifier, to_identifier,
+                            relationship_type, effective_date, source,
+                            source_reference, document_bytes, numerator=None,
+                            denominator=None, evidence=None, dry_run=False):
+        """Stage a source-backed identifier relationship; never auto-verify."""
+        from_identifier = str(from_identifier or "").strip().upper()
+        to_identifier = str(to_identifier or "").strip().upper()
+        if not from_identifier or not to_identifier or from_identifier == to_identifier:
+            raise ValueError("A relationship requires two distinct identifiers.")
+        if not document_bytes or not str(source_reference or "").startswith("https://"):
+            raise ValueError("Relationship discovery requires an HTTPS source and document bytes.")
+        if (numerator is None) != (denominator is None):
+            raise ValueError("Supply both conversion ratio values or neither.")
+        if numerator is not None and (Decimal(str(numerator)) <= 0 or Decimal(str(denominator)) <= 0):
+            raise ValueError("Conversion ratio values must be positive.")
+        digest = hashlib.sha256(document_bytes).hexdigest()
+        fields = {
+            "identifier_type": "ISIN", "relationship_type": relationship_type,
+            "effective_date": effective_date, "conversion_numerator": numerator,
+            "conversion_denominator": denominator, "source": source,
+            "source_reference": source_reference, "source_document_hash": digest,
+            "evidence": evidence or {}, "review_status": "PENDING",
+        }
+        if dry_run:
+            return "would_create"
+        _, created = SecurityIdentifierRelationship.objects.get_or_create(
+            asset=asset, from_identifier=from_identifier, to_identifier=to_identifier,
+            identifier_type="ISIN", relationship_type=relationship_type,
+            effective_date=effective_date, defaults=fields,
+        )
+        return "created" if created else "duplicate"
+
+    @classmethod
+    def review_relationship(cls, relationship_id, *, verified, reviewer=None, notes=""):
+        """Approve/reject an edge after checking source evidence and event semantics."""
+        from django.db import transaction as db_transaction
+        with db_transaction.atomic():
+            edge = SecurityIdentifierRelationship.objects.select_for_update().get(pk=relationship_id)
+            if verified and (not edge.effective_date or not edge.source_document_hash
+                             or not edge.source_reference.startswith("https://")):
+                raise ValueError("A verified relationship requires effective date and captured official evidence.")
+            edge.review_status = "VERIFIED" if verified else "REJECTED"
+            edge.reviewed_by = reviewer
+            edge.reviewed_at = timezone.now()
+            edge.evidence = {**(edge.evidence or {}), "review": {
+                "reviewed_at": edge.reviewed_at.isoformat(),
+                "reviewer_id": getattr(reviewer, "pk", None),
+                "verified": bool(verified), "notes": notes,
+            }}
+            edge.save(update_fields=["review_status", "reviewed_by", "reviewed_at", "evidence", "updated_at"])
+            return edge
 
     @classmethod
     def discover_asset(cls, asset, *, since, until, dry_run=False, force_refresh=False, exchange=""):

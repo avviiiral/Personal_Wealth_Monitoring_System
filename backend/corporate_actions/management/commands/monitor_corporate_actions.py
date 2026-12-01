@@ -273,7 +273,6 @@ class Command(BaseCommand):
             identity_conflict_review = bool(
                 source_isin
                 and audit.get("isin_mismatch")
-                and event.get("identity_conflict_review")
                 and event.get("symbol")
                 and ex_date
             )

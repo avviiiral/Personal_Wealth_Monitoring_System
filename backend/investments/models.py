@@ -519,6 +519,78 @@ class SecurityIdentityDiscoveryCheckpoint(models.Model):
             models.UniqueConstraint(fields=["provider", "scope"], name="sec_ident_checkpoint_uniq"),
         ]
 
+
+class SecurityIdentifierRelationship(models.Model):
+    """Reviewed relationship between two identifiers, distinct from identity itself."""
+
+    class RelationshipType(models.TextChoices):
+        IDENTIFIER_CHANGE = "IDENTIFIER_CHANGE", "Identifier change"
+        FACE_VALUE_SUBDIVISION = "FACE_VALUE_SUBDIVISION", "Face-value subdivision"
+        MERGER = "MERGER", "Merger"
+        DEMERGER = "DEMERGER", "Demerger"
+        SPIN_OFF = "SPIN_OFF", "Spin-off"
+        SECURITY_CONVERSION = "SECURITY_CONVERSION", "Security conversion"
+        NAME_CHANGE = "NAME_CHANGE", "Name change"
+
+    class ReviewStatus(models.TextChoices):
+        PENDING = "PENDING", "Pending review"
+        VERIFIED = "VERIFIED", "Verified"
+        REJECTED = "REJECTED", "Rejected"
+        CONFLICT = "CONFLICT", "Conflict"
+
+    asset = models.ForeignKey(Asset, on_delete=models.CASCADE, related_name="identifier_relationships")
+    from_identifier = models.CharField(max_length=100)
+    to_identifier = models.CharField(max_length=100)
+    identifier_type = models.CharField(max_length=24, choices=SecurityIdentifierMapping.IdentifierType.choices, default="ISIN")
+    relationship_type = models.CharField(max_length=32, choices=RelationshipType.choices)
+    effective_date = models.DateField(null=True, blank=True)
+    conversion_numerator = models.DecimalField(max_digits=20, decimal_places=8, null=True, blank=True)
+    conversion_denominator = models.DecimalField(max_digits=20, decimal_places=8, null=True, blank=True)
+    review_status = models.CharField(max_length=16, choices=ReviewStatus.choices, default=ReviewStatus.PENDING)
+    source = models.CharField(max_length=80)
+    source_reference = models.URLField(max_length=1500)
+    source_document_hash = models.CharField(max_length=64, blank=True, default="")
+    evidence = models.JSONField(default=dict, blank=True)
+    reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_identifier_relationships")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-effective_date", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["asset", "identifier_type", "from_identifier", "to_identifier", "relationship_type", "effective_date"],
+                name="sec_ident_rel_edge_uniq",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(from_identifier=models.F("to_identifier")),
+                name="sec_ident_rel_distinct_ids",
+            ),
+            models.CheckConstraint(
+                condition=(models.Q(conversion_numerator__isnull=True, conversion_denominator__isnull=True)
+                           | models.Q(conversion_numerator__gt=0, conversion_denominator__gt=0)),
+                name="sec_ident_rel_positive_ratio",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["from_identifier", "to_identifier"], name="sec_ident_rel_pair_idx"),
+            models.Index(fields=["review_status", "effective_date"], name="sec_ident_rel_review_idx"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.from_identifier and self.from_identifier == self.to_identifier:
+            raise ValidationError("An identifier relationship must connect two different identifiers.")
+        if bool(self.conversion_numerator) != bool(self.conversion_denominator):
+            raise ValidationError("Both conversion numerator and denominator must be supplied together.")
+        if self.conversion_numerator is not None and (self.conversion_numerator <= 0 or self.conversion_denominator <= 0):
+            raise ValidationError("Conversion ratio values must be positive.")
+
+    def __str__(self):
+        return f"{self.from_identifier} → {self.to_identifier} ({self.relationship_type})"
+
+
 class PendingRestructuring(models.Model):
     """A merger or demerger found in an upload, held until the user approves it.
 

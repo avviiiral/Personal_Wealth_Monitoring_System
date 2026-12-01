@@ -98,7 +98,7 @@ def build_symbol_isin_map(assets, symbol_by_asset=None):
     symbol_isins = {}
     for asset in assets:
         symbol = (
-            (symbol_by_asset or {}).get(asset.pk)
+            (symbol_by_asset or {}).get(getattr(asset, "pk", None))
             or resolve_nse_symbol_for_asset(asset)
         )
         isin = (asset.isin or "").strip().upper()

@@ -71,6 +71,23 @@
         </div>
       </section>
 
+      <section class="identity-review" *ngIf="item.reconciliation.status==='PENDING'&&item.direct_exposure&&item.reconciliation.candidate_assets?.length">
+        <div><strong>Confirm the security mapping (optional review)</strong>
+          <p>PWMS has exact candidate assets for this action. Confirm the intended holding before portfolio reconciliation. This decision does not book transactions.</p></div>
+        <div class="candidate-list">
+          <label *ngFor="let candidate of item.reconciliation.candidate_assets" class="candidate-option">
+            <input type="radio" [name]="'candidate-'+item.id" [value]="candidate.id"
+              [checked]="selectedCandidates[item.id]===candidate.id"
+              (change)="selectedCandidates[item.id]=candidate.id">
+            <span><b>{{candidate.name}}</b><small>{{candidate.symbol||'No symbol'}} · {{candidate.isin||'No asset ISIN'}} · {{candidate.exchange||item.action.exchange||'Exchange unavailable'}}</small></span>
+          </label>
+        </div>
+        <div class="identity-actions">
+          <button type="button" (click)="decideIdentity(item,'APPROVE')" [disabled]="busyId===item.id">Confirm identity only</button>
+          <button type="button" class="quiet-danger" (click)="decideIdentity(item,'REJECT')" [disabled]="busyId===item.id">Reject identity</button>
+        </div>
+      </section>
+
       <ng-container *ngIf="item.reconciliation.summary as summary">
         <div class="impact-grid" *ngIf="eligiblePositions(item.reconciliation.positions).length">
           <div><span>Affected portfolios</span><strong>{{summary.affected_portfolio_count}}</strong></div>

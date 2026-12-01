@@ -6,7 +6,7 @@ from django.test import TestCase
 
 from investments.models import (
     Asset, AssetCategory, SecurityIdentifierMapping,
-    SecurityIdentityDiscoveryCheckpoint, Transaction, TransactionType,
+    SecurityIdentityDiscoveryCheckpoint, SecurityIdentifierRelationship, Transaction, TransactionType,
 )
 from investments.services.historical_identity_discovery import (
     HistoricalIdentityDiscoveryService, IdentifierEvidence,
@@ -101,6 +101,61 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         HistoricalIdentityDiscoveryService.persist_evidence(self.evidence())
         self.tx.refresh_from_db()
         self.assertEqual((self.tx.transaction_date, self.tx.quantity, self.tx.amount), before)
+
+    def test_discovered_evidence_cannot_self_mark_verified(self):
+        item = self.evidence(verification_status="VERIFIED")
+        result = HistoricalIdentityDiscoveryService.persist_evidence(item)
+        self.assertEqual(result, "rejected")
+        self.assertEqual(SecurityIdentifierMapping.objects.count(), 0)
+
+    def test_verified_identifier_relationship_resolves_historical_isin(self):
+        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+            identifier_value="INE000A01012", valid_from=date(2010, 1, 1),
+            valid_to=date(2016, 12, 31)))
+        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+            identifier_value="INE000A01020", valid_from=date(2017, 1, 1),
+            valid_to=None))
+        edge = SecurityIdentifierRelationship.objects.create(
+            asset=self.asset, from_identifier="INE000A01012", to_identifier="INE000A01020",
+            identifier_type="ISIN", relationship_type="IDENTIFIER_CHANGE",
+            effective_date=date(2017, 1, 1), source="OFFICIAL_ISSUER_REPORT",
+            source_reference="https://issuer.example/report.pdf",
+            source_document_hash="a" * 64, review_status="VERIFIED")
+        result = HistoricalIdentityDiscoveryService.resolve_identifier(
+            identifier_type="ISIN", value="INE000A01012", exchange="NSE",
+            event_date=date(2017, 2, 1))
+        self.assertEqual(result["status"], "MATCHED")
+        self.assertEqual(result["relationship"].pk, edge.pk)
+
+    def test_merger_relationship_never_collapses_security_identity(self):
+        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+            identifier_value="INE000A01012", valid_from=date(2010, 1, 1),
+            valid_to=date(2016, 12, 31)))
+        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+            identifier_value="INE000A01020", valid_from=date(2017, 1, 1),
+            valid_to=None))
+        SecurityIdentifierRelationship.objects.create(
+            asset=self.asset, from_identifier="INE000A01012", to_identifier="INE000A01020",
+            identifier_type="ISIN", relationship_type="MERGER",
+            effective_date=date(2017, 1, 1), source="OFFICIAL_ISSUER_REPORT",
+            source_reference="https://issuer.example/merger.pdf",
+            source_document_hash="b" * 64, review_status="VERIFIED")
+        result = HistoricalIdentityDiscoveryService.resolve_identifier(
+            identifier_type="ISIN", value="INE000A01012", exchange="NSE",
+            event_date=date(2017, 2, 1))
+        self.assertEqual(result["status"], "UNRESOLVED")
+
+    def test_relationship_discovery_stays_pending_and_is_idempotent(self):
+        kwargs = dict(
+            asset=self.asset, from_identifier="INE000A01012", to_identifier="INE000A01020",
+            relationship_type="FACE_VALUE_SUBDIVISION", effective_date=date(2017, 1, 1),
+            source="ISSUER_REPORT", source_reference="https://issuer.example/report.pdf",
+            document_bytes=b"official-pdf-evidence", numerator="1", denominator="10",
+        )
+        self.assertEqual(HistoricalIdentityDiscoveryService.create_relationship(**kwargs), "created")
+        self.assertEqual(HistoricalIdentityDiscoveryService.create_relationship(**kwargs), "duplicate")
+        edge = SecurityIdentifierRelationship.objects.get()
+        self.assertEqual(edge.review_status, "PENDING")
 
     def test_checkpoint_is_scoped_and_unique(self):
         checkpoint, created = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(

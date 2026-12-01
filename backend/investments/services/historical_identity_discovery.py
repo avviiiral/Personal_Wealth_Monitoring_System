@@ -437,9 +437,9 @@ class HistoricalIdentityDiscoveryService:
                 continue
             stats["providers"] += 1
             scope = f"asset:{asset.pk}"
-            checkpoint, _ = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
-                provider=provider.name, scope=scope)
-            if (not force_refresh and checkpoint.last_success_at
+            checkpoint = SecurityIdentityDiscoveryCheckpoint.objects.filter(
+                provider=provider.name, scope=scope).first()
+            if (not dry_run and not force_refresh and checkpoint and checkpoint.last_success_at
                     and timezone.now() - checkpoint.last_success_at < timedelta(hours=24)):
                 stats["skipped"] += 1
                 continue
@@ -452,6 +452,8 @@ class HistoricalIdentityDiscoveryService:
                     elif result == "conflict": stats["conflicts"] += 1
                     else: stats["rejected"] += 1
                 if not dry_run:
+                    checkpoint, _ = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
+                        provider=provider.name, scope=scope)
                     checkpoint.last_success_at = timezone.now()
                     checkpoint.last_window_start = since
                     checkpoint.last_window_end = until
@@ -461,6 +463,8 @@ class HistoricalIdentityDiscoveryService:
                 stats["failures"] += 1
                 logger.exception("security identity provider failed provider=%s asset=%s", provider.name, asset.pk)
                 if not dry_run:
+                    checkpoint, _ = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
+                        provider=provider.name, scope=scope)
                     checkpoint.last_error = str(exc)[:2000]
                     checkpoint.save(update_fields=["last_error", "updated_at"])
         return stats

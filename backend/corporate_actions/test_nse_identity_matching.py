@@ -107,12 +107,18 @@ class NseScanMatchingTests(TestCase):
             with patch("corporate_actions.providers.nse.NseCorporateActionsProvider.fetch_symbol", return_value=records):
                 call_command("monitor_corporate_actions", source="nse", stdout=StringIO())
 
-    def test_current_behaviour_provider_isin_is_dropped_and_nothing_reconciles(self):
-        # The event is only stored per matched owner, so an unmatched NSE
-        # event leaves no row at all: it is logged and forgotten.
+    def test_provider_isin_without_a_verified_held_match_requires_identity_review(self):
+        # The provider ISIN is retained as provenance, but must not be trusted
+        # as the portfolio identity when it cannot be confirmed against a held asset.
         self._scan([nse_row()])
-        self.assertFalse(CorporateAction.objects.exists())
-        self.assertFalse(CorporateActionReconciliation.objects.exists())
+        action = CorporateAction.objects.get()
+        self.assertEqual(action.isin, "")
+        self.assertEqual(action.metadata["source_isin"], HDFC_ISIN)
+        self.assertTrue(action.metadata["identity_match_required"])
+        reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
+        self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")
+        self.assertEqual(reconciliation.identity_match_method, "SYMBOL")
+        self.assertEqual(Transaction.objects.count(), self.transactions_before)
 
     def test_current_behaviour_symbol_suffix_prevents_the_candidate_match(self):
         self._scan([nse_row(isin=None)])

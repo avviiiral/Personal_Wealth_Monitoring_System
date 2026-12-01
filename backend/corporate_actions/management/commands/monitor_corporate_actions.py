@@ -264,12 +264,20 @@ class Command(BaseCommand):
                 reason for reason in audit.get("review_reasons", [])
                 if not reason.startswith("Source ISIN unavailable;")
             ]
+            # A provider ISIN that conflicts with the currently held ISIN is
+            # provenance only. Keep the event eligible for exact symbol/name
+            # approval; never use the conflicting value as a trusted ISIN.
+            identity_conflict_review = bool(
+                source_isin and event.get("identity_conflict_review")
+                and event.get("symbol") and ex_date
+            )
             missing_isin_candidate = bool(
-                not source_isin and (event.get("symbol") or event.get("company_name")) and event.get("action_type")
-                and ex_date and not audit.get("isin_mismatch") and not non_identity_review_reasons
+                (not source_isin or identity_conflict_review)
+                and (event.get("symbol") or event.get("company_name")) and event.get("action_type")
+                and ex_date and not non_identity_review_reasons
                 and event.get("status") not in {"CANCELLED", "CANCELED", "DELETED"}
             )
-            if (not event.get("action_type") or not ex_date or audit.get("isin_mismatch")
+            if (not event.get("action_type") or not ex_date or (audit.get("isin_mismatch") and not identity_conflict_review)
                     or (audit.get("validation_status") != "VALID" and not missing_isin_candidate)
                     or event.get("status") in {"CANCELLED", "CANCELED", "DELETED"}):
                 skipped += 1
@@ -278,7 +286,7 @@ class Command(BaseCommand):
             # For missing source ISIN, persist only the provider identity (empty ISIN)
             # and let each owner's exact symbol/name candidate require explicit approval.
             # A symbol-derived portfolio ISIN is never copied into CorporateAction.isin.
-            isin = source_isin
+            isin = "" if identity_conflict_review else source_isin
             identity = isin or (event.get("symbol") or "").strip().upper()
             if not identity:
                 skipped += 1
@@ -295,8 +303,8 @@ class Command(BaseCommand):
                 "source": source_name, "source_reference": source_reference or "",
                 "status": CorporateActionStatus.PENDING,
                 "notes": (
-                    "Source ISIN unavailable. Exact symbol/name identity candidates require explicit user approval. "
-                    "No transaction or portfolio position is changed before approval."
+                    "Source ISIN unavailable or conflicts with the held security. Exact symbol/name candidates require explicit user approval. "
+                    "The provider ISIN is retained for audit only; no transaction or portfolio position is changed before approval."
                     if not isin else
                     "Imported from exchange corporate-actions data. Review purpose and entitlement details before confirmation."
                     + (
@@ -312,6 +320,7 @@ class Command(BaseCommand):
                     ),
                     "resolved_isin": str(event.get("resolved_isin") or "").strip().upper() or None,
                     "identity_match_required": not bool(isin),
+                    "provider_isin_conflict_review": identity_conflict_review,
                     **({"identity_match_method": event["identity_match_method"]} if event.get("identity_match_method") else {}),
                 },
             }
@@ -381,21 +390,31 @@ class Command(BaseCommand):
             action_type = classify_exchange_action(record.get("purpose"))
             # normalize_nse_action fills "isin" only with nse_identity_matching
             # on, so with the flag off behaviour is unchanged.
-            source_isin = str(record.get("isin") or "").strip().upper()
+            # Keep the exchange's raw ISIN as provenance even when the opt-in
+            # identity feature is disabled. It is never trusted for portfolio
+            # matching unless the held-ISIN check below succeeds.
+            source_isin = str(
+                record.get("provider_isin") or record.get("isin")
+                or (record.get("raw") or {}).get("isin") or ""
+            ).strip().upper()
             resolved_isin = str(symbol_isin_map.get(record.get("symbol", "").upper()) or "").strip().upper()
-            match_method = SOURCE_ISIN if source_isin else ""
+            match_method = SOURCE_ISIN if source_isin and source_isin == resolved_isin else ""
             derived_isin = ""
             if identity_matching and not source_isin:
                 derived_isin, outcome = resolve_nse_symbol_isin(record.get("symbol"))
                 derived_isin = derived_isin or ""
                 if derived_isin:
                     match_method = outcome
-            if not source_isin and not derived_isin:
+            identity_conflict_review = bool(
+                source_isin and resolved_isin and source_isin != resolved_isin and not derived_isin
+            )
+            if (not source_isin and not derived_isin) or identity_conflict_review:
                 missing_isin_symbols.append(record.get("symbol") or "?")
             event = {
                 **record, "isin": source_isin or derived_isin, "source_isin": source_isin,
                 "resolved_isin": derived_isin or resolved_isin,
                 "source_isin_required": not bool(derived_isin),
+                "identity_conflict_review": identity_conflict_review,
                 "action_type": action_type, "identity_match_method": match_method,
             }
             persist_event(
@@ -404,6 +423,9 @@ class Command(BaseCommand):
                  "series": record.get("series"), "face_value": str(record.get("face_value")) if record.get("face_value") not in (None, "") else None,
                  "book_closure_start": record.get("book_closure_start").isoformat() if record.get("book_closure_start") else None,
                  "book_closure_end": record.get("book_closure_end").isoformat() if record.get("book_closure_end") else None,
+                 "provider_isin": source_isin or None,
+                 "resolved_isin": derived_isin or resolved_isin or None,
+                 "identity_conflict_review": identity_conflict_review,
                  "raw": record.get("raw", {}), "event_dates_verified": bool(record.get("ex_date"))},
             )
 

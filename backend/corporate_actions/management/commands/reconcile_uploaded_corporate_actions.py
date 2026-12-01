@@ -201,8 +201,14 @@ class Command(BaseCommand):
 
     def _provider_event(self, record, source_name, verified_isin, metadata):
         action_type = classify_exchange_action(record.get("purpose") or record.get("action_type"))
+        provider_isin = str(
+            record.get("provider_isin") or record.get("isin")
+            or (record.get("raw") or {}).get("isin") or ""
+        ).strip().upper()
         audit_event = {**record, "action_type": action_type, "isin": verified_isin,
-                       "source_isin": verified_isin, "resolved_isin": verified_isin}
+                       "source_isin": provider_isin or verified_isin,
+                       "source_isin_required": bool(provider_isin and not verified_isin),
+                       "resolved_isin": verified_isin}
         audit = build_event_audit(audit_event, source_name, record.get("source_url", ""), metadata)
         reasons = [reason for reason in audit.get("review_reasons", [])
                    if not reason.startswith("Source ISIN unavailable;")]
@@ -217,7 +223,10 @@ class Command(BaseCommand):
             "resulting_isin": "", "resulting_symbol": "", "resulting_security_name": "",
             "cost_allocation_ratio": None, "cash_in_lieu_price": None,
             "source": source_name, "source_reference": record.get("source_url", "") or "",
-            "metadata": {**metadata, "identity_match_method": "VERIFIED_PROVIDER_ISIN" if verified_isin else ""},
+            "metadata": {**metadata, "provider_isin": provider_isin or None,
+                         "identity_conflict_review": bool(metadata.get("identity_conflict_review")),
+                         "identity_match_method": "VERIFIED_PROVIDER_ISIN" if verified_isin else ""},
+            "identity_conflict_review": bool(metadata.get("identity_conflict_review")),
             "identity_method": "VERIFIED_PROVIDER_ISIN" if verified_isin else "",
             "review_reasons": reasons,
             "cancelled": str(record.get("status") or "").upper() in {"CANCELLED", "CANCELED", "DELETED"},
@@ -262,22 +271,24 @@ class Command(BaseCommand):
 
     def _append_nse_event(self, events, record, symbol, held_isins, stats):
         """Add one NSE record as an event, or report its identity conflict."""
-        provider_isin = str(record.get("provider_isin") or record.get("isin") or "").strip().upper()
-        # Verified: NSE's own ISIN for the event equals the one ISIN of the
-        # held Asset whose symbol was queried. Otherwise identity approval.
+        provider_isin = str(
+            record.get("provider_isin") or record.get("isin")
+            or (record.get("raw") or {}).get("isin") or ""
+        ).strip().upper()
+        # A provider/held mismatch is not an identity match. Retain the event
+        # with an empty trusted ISIN so exact candidate approval can be offered.
         verified = provider_isin if (provider_isin and held_isins == {provider_isin}) else ""
-        if provider_isin and held_isins and provider_isin not in held_isins:
-            stats["ambiguous_identities"] += 1
-            stats["ambiguous_details"].append(
-                f"NSE {symbol} {record.get('ex_date')}: provider ISIN {provider_isin} differs from held "
-                f"ISIN(s) {', '.join(sorted(held_isins))}"
-            )
-            return
+        identity_conflict_review = bool(provider_isin and held_isins and provider_isin not in held_isins)
         events.append(self._provider_event(record, "NSE_CORPORATE_ACTIONS", verified, {
             "provider": "nse_corporate_actions_api", "purpose": record.get("purpose"),
-            "provider_isin": provider_isin or None, "raw": record.get("raw", {}),
+            "provider_isin": provider_isin or None,
+            "held_isins": sorted(held_isins),
+            "identity_conflict_review": identity_conflict_review,
+            "raw": record.get("raw", {}),
             "event_dates_verified": bool(record.get("ex_date")),
         }))
+        if identity_conflict_review:
+            events[-1]["identity_conflict_review"] = True
 
     def _feed_events(self, securities, since, until, cfg, stats):
         if not cfg.get("feed_url"):

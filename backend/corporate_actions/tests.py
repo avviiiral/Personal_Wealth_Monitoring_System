@@ -811,6 +811,72 @@ class NseCorporateActionsProviderTests(TestCase):
         ):
             self.assertIsNone(resolve_nse_symbol_for_asset(bse_asset))
 
+    def test_reconciliation_keeps_mismatched_provider_isin_in_manual_identity_review(self):
+        from corporate_actions.management.commands.reconcile_uploaded_corporate_actions import Command
+        from investments.models import SecurityIdentifierMapping, SecurityIdentifierRelationship
+
+        user = User.objects.create_user(username="trent-identity-review", password="test-password")
+        asset = Asset.objects.create(
+            owner=user, name="TRENT LTD", category=AssetCategory.STOCK,
+            symbol="TRENT", isin="INE849A01020",
+        )
+        Transaction.objects.create(
+            owner=user, asset=asset, transaction_type=TransactionType.BUY,
+            transaction_date=date(2026, 1, 1), quantity=Decimal("10"),
+            price_per_unit=Decimal("100"), amount=Decimal("1000"),
+        )
+        command = Command()
+        events, stats = [], {"ambiguous_identities": 0, "ambiguous_details": []}
+        record = {
+            "symbol": "TRENT", "company_name": "Trent Limited", "exchange": "NSE",
+            "purpose": "Bonus 1:2", "provider_isin": "INE849A01012", "isin": "",
+            "ex_date": date(2026, 6, 4), "record_date": date(2026, 6, 4),
+            "raw": {"isin": "INE849A01012"}, "source_url": "https://www.nseindia.com/",
+        }
+
+        command._append_nse_event(events, record, "TRENT", {"INE849A01020"}, stats)
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["isin"], "")
+        self.assertEqual(events[0]["metadata"]["provider_isin"], "INE849A01012")
+        self.assertTrue(events[0]["identity_conflict_review"])
+        self.assertEqual(stats["ambiguous_identities"], 0)
+        self.assertFalse(SecurityIdentifierMapping.objects.filter(asset=asset).exists())
+        self.assertFalse(SecurityIdentifierRelationship.objects.filter(asset=asset).exists())
+        self.assertFalse(Transaction.objects.filter(asset=asset, transaction_type=TransactionType.BONUS).exists())
+
+    def test_unverified_and_out_of_date_historical_identifiers_do_not_auto_match(self):
+        from investments.models import SecurityIdentifierMapping
+        from investments.services.historical_identity_discovery import HistoricalIdentityDiscoveryService
+
+        user = User.objects.create_user(username="trent-unverified-id", password="test-password")
+        asset = Asset.objects.create(
+            owner=user, name="TRENT LTD", category=AssetCategory.STOCK,
+            symbol="TRENT", isin="INE849A01020",
+        )
+        base = {
+            "asset": asset, "identifier_type": "ISIN", "identifier_value": "INE849A01012",
+            "exchange": "NSE", "source": "TEST", "source_reference": "https://example.com/evidence",
+        }
+        pending = SecurityIdentifierMapping.objects.create(
+            **base, valid_from=date(2020, 1, 1), verification_status="PENDING",
+        )
+        result = HistoricalIdentityDiscoveryService.resolve_identifier(
+            identifier_type="ISIN", value="INE849A01012", exchange="NSE",
+            event_date=date(2026, 6, 4),
+        )
+        self.assertEqual(result["status"], "UNRESOLVED")
+        pending.delete()
+        SecurityIdentifierMapping.objects.create(
+            **base, valid_from=date(2010, 1, 1), valid_to=date(2020, 12, 31),
+            verification_status="VERIFIED",
+        )
+        result = HistoricalIdentityDiscoveryService.resolve_identifier(
+            identifier_type="ISIN", value="INE849A01012", exchange="NSE",
+            event_date=date(2026, 6, 4),
+        )
+        self.assertEqual(result["status"], "UNRESOLVED")
+
     def test_normalizes_nse_symbol_suffix(self):
         self.assertEqual(normalize_nse_symbol("AARTIPHARM.NS"), "AARTIPHARM")
         self.assertEqual(normalize_nse_symbol("aartiPharm"), "AARTIPHARM")

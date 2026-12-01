@@ -288,6 +288,11 @@ class Command(BaseCommand):
             "event_dates_verified": bool(record.get("ex_date")),
         }))
         if identity_conflict_review:
+            stats["ambiguous_identities"] += 1
+            stats["ambiguous_details"].append(
+                f"NSE {symbol} {record.get('ex_date')}: provider ISIN {provider_isin} differs from held "
+                f"ISIN(s) {', '.join(sorted(held_isins))}; retained for manual identity approval"
+            )
             events[-1]["identity_conflict_review"] = True
 
     def _feed_events(self, securities, since, until, cfg, stats):

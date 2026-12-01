@@ -64,7 +64,7 @@ export class CorporateActionsComponent implements OnInit {
   readonly eligiblePositions=eligiblePositions;
   readonly ineligiblePositions=ineligiblePositions;
   readonly plannedEntryCount=plannedEntryCount;
-  private readonly actionTypeFilter='BONUS';
+  private readonly actionTypeFilter='';
 
   selectedFilter='ALL'; items:CorporateActionInboxItem[]=[]; total=0; page=1; pageSize=25;
   loading=false; error=''; message=''; busyId:number|null=null; selectedCandidates:Record<number,number>={};
@@ -223,9 +223,8 @@ export class CorporateActionsComponent implements OnInit {
     this.busyId=item.id;this.error='';this.message='';
     this.service.decideIdentity(item.reconciliation.id,decision,decision==='APPROVE'?assetId:undefined)
       .pipe(finalize(()=>this.busyId=null)).subscribe({
-        next:()=>this.done(decision==='REJECT'?'Identity match rejected. Nothing was changed.'
-          :isTender(item.action.action_type)?'Identity approved. Now enter the shares accepted in the buyback, or choose "Did not tender".'
-          :'Identity approved and the entitlement booked.'),
+        next:()=>this.done(decision==='REJECT'?'Identity match rejected. No transaction or holding was changed.'
+          :'Identity approved. Review the recalculated portfolio impact below; no ledger transaction is booked until you separately accept it.'),
         error:e=>this.fail(e,'Identity decision could not be saved.'),
       });
   }

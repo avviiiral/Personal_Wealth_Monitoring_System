@@ -145,10 +145,10 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         self.assertEqual(result["relationship"].pk, edge.pk)
 
     def test_merger_relationship_never_collapses_security_identity(self):
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+        self.persist_verified_evidence(self.evidence(
             identifier_value="INE000A01012", valid_from=date(2010, 1, 1),
             valid_to=date(2016, 12, 31)))
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+        self.persist_verified_evidence(self.evidence(
             identifier_value="INE000A01020", valid_from=date(2017, 1, 1),
             valid_to=None))
         SecurityIdentifierRelationship.objects.create(

@@ -256,9 +256,14 @@ class Command(BaseCommand):
 
         def persist_event(event, source_name, source_reference, metadata):
             nonlocal created, updated, matched, skipped
+            provider_isin = str(
+                event.get("provider_isin") or event.get("source_isin") or event.get("isin")
+                or (event.get("raw") or {}).get("isin") or ""
+            ).strip().upper()
+            event = {**event, "source_isin": provider_isin}
             audit = build_event_audit(event, source_name, source_reference, metadata)
             audit_events.append(audit)
-            source_isin = str(event.get("source_isin") or event.get("isin") or "").strip().upper()
+            source_isin = provider_isin
             ex_date = event.get("ex_date")
             non_identity_review_reasons = [
                 reason for reason in audit.get("review_reasons", [])

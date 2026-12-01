@@ -33,14 +33,31 @@ class HistoricalIdentityDiscoveryTests(TestCase):
             exchange="NSE", valid_from=date(2010, 1, 1), valid_to=date(2016, 9, 11),
             source="OFFICIAL_ANNOUNCEMENT",
             source_reference="https://www.nseindia.com/example.pdf",
-            verification_status="VERIFIED", confidence="0.9900",
-            evidence={"document": "official"},
+            verification_status="PENDING", confidence="0.9900",
+            evidence={"document": "official"}, document_hash="a" * 64,
         )
         values.update(overrides)
         return IdentifierEvidence(**values)
 
+    def persist_verified_evidence(self, item):
+        result = HistoricalIdentityDiscoveryService.persist_evidence(item)
+        self.assertIn(result, {"created", "duplicate"})
+        mapping = SecurityIdentifierMapping.objects.get(
+            asset_id=item.asset_id,
+            identifier_type=item.identifier_type,
+            identifier_value=item.identifier_value,
+            valid_from=item.valid_from,
+            source=item.source,
+        )
+        HistoricalIdentityDiscoveryService.review_mapping(
+            mapping.pk, verified=True, valid_from=item.valid_from,
+            valid_to=item.valid_to, evidence_reference=item.source_reference,
+            reviewer=self.user,
+        )
+        return mapping
+
     def test_verified_historical_isin_resolves_only_inside_interval(self):
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence())
+        self.persist_verified_evidence(self.evidence())
         match = HistoricalIdentityDiscoveryService.resolve_identifier(
             identifier_type="ISIN", value="INE000A01011", exchange="NSE",
             event_date=date(2016, 9, 10))
@@ -72,7 +89,7 @@ class HistoricalIdentityDiscoveryTests(TestCase):
     def test_identifier_conflict_is_quarantined(self):
         other = Asset.objects.create(owner=self.user, family=self.family,
             name="Other Limited", category=AssetCategory.STOCK, isin="INE999A01011")
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence())
+        self.persist_verified_evidence(self.evidence())
         result = HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(asset_id=other.pk))
         self.assertEqual(result, "conflict")
         self.assertFalse(SecurityIdentifierMapping.objects.filter(verification_status="VERIFIED").exists())
@@ -109,10 +126,10 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         self.assertEqual(SecurityIdentifierMapping.objects.count(), 0)
 
     def test_verified_identifier_relationship_resolves_historical_isin(self):
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+        self.persist_verified_evidence(self.evidence(
             identifier_value="INE000A01012", valid_from=date(2010, 1, 1),
             valid_to=date(2016, 12, 31)))
-        HistoricalIdentityDiscoveryService.persist_evidence(self.evidence(
+        self.persist_verified_evidence(self.evidence(
             identifier_value="INE000A01020", valid_from=date(2017, 1, 1),
             valid_to=None))
         edge = SecurityIdentifierRelationship.objects.create(

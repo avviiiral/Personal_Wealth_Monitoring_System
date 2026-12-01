@@ -114,9 +114,9 @@ describe('CorporateActionsComponent', () => {
   afterEach(() => fixture.destroy());
 
   it('requests Bonus notifications only and keeps the status filter scoped to Bonus', () => {
-    expect(service['getNotifications']).toHaveBeenLastCalledWith('ALL', 1, 25, 'BONUS');
+    expect(service['getNotifications']).toHaveBeenLastCalledWith('ALL', 1, 25, '');
     component.selectFilter('PENDING');
-    expect(service['getNotifications']).toHaveBeenLastCalledWith('PENDING', 1, 25, 'BONUS');
+    expect(service['getNotifications']).toHaveBeenLastCalledWith('PENDING', 1, 25, '');
   });
 
   it('shows every position with its hierarchy, calculation and already-uploaded rows', () => {

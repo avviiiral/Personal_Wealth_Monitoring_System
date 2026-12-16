@@ -948,7 +948,40 @@ Restart the backend (and rebuild the frontend if you serve a production build). 
 
 ## 13 · Backups and restore
 
-PWMS has no automated backup yet, so make your own. Your data lives in **one place**: the database.
+Your data lives in the database. PWMS can keep a standby copy and switch to it automatically, but a standby repeats mistakes (a wrong delete reaches it too), so **keep taking dated backups** with the commands below.
+
+### Automatic standby and failover
+
+While the web server runs, it checks the primary every `DB_CHECK_SECONDS` (5). If the primary stays unusable for `DB_FAILOVER_AFTER_SECONDS` (30), PWMS switches to the standby without a restart and logs `PRIMARY DATABASE DOWN` to `logs/errors.log`. It stays on the standby, even after restarts, until you reset it.
+
+```bash
+python manage.py db_failover           # which database is active, is the standby healthy
+python manage.py db_failover --reset   # stop the server first; return to the primary
+```
+
+**SQLite** works with no setup: `db.backup.sqlite3` is refreshed within seconds of every change. Set `SQLITE_BACKUP_PATH` to a different disk to survive a disk failure. `--reset` copies the standby's data back over the primary and keeps the broken file as `db.failed-<time>.sqlite3`.
+
+> To start over with an empty database, delete `db.backup.sqlite3` and `data/.db_failover` along with `db.sqlite3`. Otherwise PWMS treats the missing database as a failure.
+
+**PostgreSQL** (version 12 or newer) needs a streaming replica. PostgreSQL keeps it current; PWMS promotes it. Example with the standby on the same Windows machine, port 5433 (run `bin` tools from your PostgreSQL install folder):
+
+```powershell
+# 1. On the primary, as the postgres superuser. Replicator role, a capped slot, promote right.
+psql -U postgres -d pwms -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'choose-another-password';"
+psql -U postgres -d pwms -c "GRANT EXECUTE ON FUNCTION pg_promote(boolean, integer) TO pwms_user;"
+psql -U postgres -c "ALTER SYSTEM SET max_slot_wal_keep_size = '2GB';"
+psql -U postgres -c "SELECT pg_reload_conf();"
+
+# 2. Clone the primary into an empty folder and start it on port 5433.
+pg_basebackup -h localhost -p 5432 -U replicator -D C:\pwms_standby -R -X stream -C -S pwms_standby -P
+pg_ctl -D C:\pwms_standby -o "-p 5433" -l C:\pwms_standby.log start
+```
+
+Add `POSTGRES_BACKUP_PORT=5433` (and `POSTGRES_BACKUP_HOST` if it is another machine) to `.env`, restart, and check with `db_failover`: it must show `Is a replica: True`, `Streaming now: True`, `May be promoted: True`. To start the standby with Windows, use `pg_ctl register -N pwms-standby -D C:\pwms_standby -o "-p 5433"` in an administrator shell. On Linux packages that keep config in `/etc`, create the standby cluster with your distribution's tools.
+
+After a PostgreSQL failover the standby **is** the primary and there is no spare. Do not restart the old server for PWMS. To recover: stop PWMS, run `db_failover --reset`, set `POSTGRES_PORT` to the promoted server's port, clear `POSTGRES_BACKUP_*`, start PWMS, then build a new standby from it.
+
+Limits: run one PWMS web server; if PWMS runs on a different machine from the primary, a network cut between them also triggers promotion.
 
 ### SQLite
 

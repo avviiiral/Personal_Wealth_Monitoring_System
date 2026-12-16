@@ -33,6 +33,7 @@ media/
 # Daily refresh scheduler marker (see
 # market_data/services/daily_refresh_scheduler.py)
 data/.last_scheduled_refresh_date
+data/.db_failover
 
 # Django local settings
 local_settings.py

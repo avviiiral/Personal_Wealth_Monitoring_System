@@ -147,6 +147,11 @@ else:
         }
     }
 
+# Standby database: see config/db_failover.py.
+from config.db_failover import configure as configure_db_failover  # noqa: E402
+
+DB_FAILOVER = configure_db_failover(DATABASES['default'], BASE_DIR)
+
 # SQLITE CONCURRENCY
 from django.db.backends.signals import connection_created  # noqa: E402
 

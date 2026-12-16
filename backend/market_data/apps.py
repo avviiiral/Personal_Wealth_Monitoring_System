@@ -20,6 +20,10 @@ class MarketDataConfig(AppConfig):
         if not should_start_background_schedulers():
             return
 
+        from config import db_failover
+
+        db_failover.start()
+
         from market_data.services.market_price_scheduler import (
             MarketPriceScheduler,
         )

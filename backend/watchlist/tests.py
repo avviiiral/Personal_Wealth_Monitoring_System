@@ -841,11 +841,11 @@ class WatchListTests(TestCase):
         recent = InvestmentProduct.objects.create(
             product_type=ProductType.MUTUAL_FUND,
             name="Recent NAV Fund",
-            external_identifier="RECENT-101",
-            identity_key="MUTUAL_FUND:SCHEME:RECENT-101",
+            external_identifier="101",
+            identity_key="MUTUAL_FUND:SCHEME:101",
             source="AMFI",
         )
-        MutualFundProduct.objects.create(product=recent, scheme_code="RECENT-101", option="Growth")
+        MutualFundProduct.objects.create(product=recent, scheme_code="101", option="Growth")
         recent_latest = PerformanceSnapshot.objects.create(
             product=recent,
             date=recent_date,
@@ -856,11 +856,11 @@ class WatchListTests(TestCase):
         stale = InvestmentProduct.objects.create(
             product_type=ProductType.MUTUAL_FUND,
             name="Stale NAV Fund",
-            external_identifier="STALE-202",
-            identity_key="MUTUAL_FUND:SCHEME:STALE-202",
+            external_identifier="202",
+            identity_key="MUTUAL_FUND:SCHEME:202",
             source="AMFI",
         )
-        MutualFundProduct.objects.create(product=stale, scheme_code="STALE-202", option="Growth")
+        MutualFundProduct.objects.create(product=stale, scheme_code="202", option="Growth")
         stale_latest = PerformanceSnapshot.objects.create(
             product=stale,
             date=stale_date,
@@ -873,13 +873,13 @@ class WatchListTests(TestCase):
                 return (
                     "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
                     "Scheme Name;Net Asset Value;Date\\n"
-                    f"RECENT-101;INFRECENT;-;Recent NAV Fund;100;"
+                    f"101;INFRECENT;-;Recent NAV Fund;100;"
                     f"{recent_target.strftime('%d-%b-%Y')}\\n"
                 )
             return (
                 "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
                 "Scheme Name;Net Asset Value;Date\\n"
-                f"STALE-202;INFSTALE;-;Stale NAV Fund;200;"
+                f"202;INFSTALE;-;Stale NAV Fund;200;"
                 f"{stale_target.strftime('%d-%b-%Y')}\\n"
             )
 

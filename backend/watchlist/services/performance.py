@@ -547,11 +547,13 @@ class AMFIPerformanceService:
 
             # Never annualize a one-month observation as CAGR. Use only
             # 1Y/3Y/5Y observations that span at least 365 days.
-            latest.cagr = cls._calculate_cagr(
+            calculated_cagr = cls._calculate_cagr(
                 latest.nav_or_value,
                 latest.date,
                 periods,
             )
+            if calculated_cagr is not None or latest.cagr is None:
+                latest.cagr = calculated_cagr
             latest_updates.append(latest)
             metrics_updated += 1
 

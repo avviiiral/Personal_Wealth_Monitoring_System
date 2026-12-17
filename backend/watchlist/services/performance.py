@@ -1,7 +1,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, InvalidOperation
 
 import requests
 from django.db.models import OuterRef, Subquery
@@ -174,88 +174,218 @@ class AMFIPerformanceService:
         after = [record for record in records if record["date"] > target_date]
         return min(after, key=lambda record: record["date"]) if after else None
 
-    @classmethod
-    def _load_required_history(cls, products, latest_date, required_fields=None):
-        codes = {
-            str(product.external_identifier)
-            for product in products
-            if product.external_identifier
-        }
-        if not codes:
-            return {}, 0
-
-        selected = {code: {} for code in codes}
-        requested_fields = (
-            set(required_fields)
-            if required_fields is not None
-            else {field for field, _months in cls.PERIODS}
+    @staticmethod
+    def _scheme_code(product):
+        mutual_fund = getattr(product, "mutual_fund", None)
+        value = (
+            getattr(product, "external_identifier", None)
+            or getattr(mutual_fund, "scheme_code", None)
         )
-        if not requested_fields:
-            return selected, 0
+        return str(value).strip() if value not in (None, "") else ""
+
+    @classmethod
+    def _load_required_history(
+        cls,
+        products,
+        reference_dates,
+        required_fields_by_product=None,
+    ):
+        """Load history relative to each product's own latest NAV date.
+
+        Product NAV series can end on different dates (for example, segregated
+        portfolios may have stopped publishing years ago). Merge nearby
+        per-product windows into AMFI requests no longer than 90 days, then
+        select observations inside each product's own target window.
+        """
+        selected = {product.id: {} for product in products}
+        all_fields = {field for field, _months in cls.PERIODS}
+        required_fields_by_product = required_fields_by_product or {}
+
+        # Keep compatibility with callers that supply one common date, while
+        # production refresh paths pass a reference date per product.
+        if isinstance(reference_dates, dict):
+            dates_by_product = reference_dates
+        else:
+            dates_by_product = {
+                product.id: reference_dates for product in products
+            }
+
+        windows_by_field = {}
+        for product in products:
+            code = cls._scheme_code(product)
+            if not code:
+                continue
+            reference_date = dates_by_product.get(product.id) or timezone.localdate()
+            requested_fields = required_fields_by_product.get(
+                product.id, all_fields
+            )
+            for field, months in cls.PERIODS:
+                if field not in requested_fields:
+                    continue
+                target = cls._subtract_months(reference_date, months)
+                windows_by_field.setdefault(field, []).append({
+                    "start": target - timedelta(days=cls.WINDOW_DAYS),
+                    "end": target + timedelta(days=cls.WINDOW_DAYS),
+                    "product_id": product.id,
+                    "scheme_code": code,
+                    "target": target,
+                })
 
         requests_to_make = []
-        for field, months in cls.PERIODS:
-            if field not in requested_fields:
-                continue
-            target = cls._subtract_months(latest_date, months)
-            requests_to_make.append((
-                field,
-                target,
-                target - timedelta(days=cls.WINDOW_DAYS),
-                target + timedelta(days=cls.WINDOW_DAYS),
-            ))
+        for field, windows in windows_by_field.items():
+            windows.sort(key=lambda item: (item["start"], item["end"]))
+            merged = []
+            for window in windows:
+                if (
+                    not merged
+                    or (
+                        max(merged[-1]["end"], window["end"])
+                        - merged[-1]["start"]
+                    ).days > 90
+                ):
+                    merged.append({
+                        "start": window["start"],
+                        "end": window["end"],
+                        "targets": [window],
+                    })
+                else:
+                    merged[-1]["end"] = max(merged[-1]["end"], window["end"])
+                    merged[-1]["targets"].append(window)
+
+            for window in merged:
+                requests_to_make.append((
+                    field,
+                    window["start"],
+                    window["end"],
+                    window["targets"],
+                ))
+
+        if not requests_to_make:
+            return selected, 0, 0
 
         def fetch_period(request_spec):
-            field, target, start, end = request_spec
+            field, start, end, targets = request_spec
             records = cls.parse_history(cls.download_history(start, end))
-            return field, target, records
+            return field, start, end, targets, records
 
         failed = 0
-        # The six period windows are independent. Fetch at most three at once
-        # to reduce refresh latency without opening an excessive burst to AMFI.
+        # Keep concurrency bounded even when the universe contains several
+        # distinct historical NAV date clusters.
         with ThreadPoolExecutor(
             max_workers=min(3, len(requests_to_make))
         ) as executor:
             futures = {
-                executor.submit(fetch_period, request_spec): request_spec[0]
+                executor.submit(fetch_period, request_spec): request_spec
                 for request_spec in requests_to_make
             }
             for future in as_completed(futures):
-                field = futures[future]
+                field, start, end, targets = futures[future]
                 try:
-                    _field, target, records = future.result()
+                    _field, _start, _end, targets, records = future.result()
                 except Exception as exc:
                     failed += 1
                     logger.warning(
-                        "AMFI historical NAV request failed for %s: %s",
+                        "AMFI historical NAV request failed for %s (%s to %s): %s",
                         field,
+                        start,
+                        end,
                         exc,
                     )
                     continue
 
                 grouped = {}
                 for record in records:
-                    code = record["scheme_code"]
-                    if code in codes:
-                        grouped.setdefault(code, []).append(record)
+                    grouped.setdefault(record["scheme_code"], []).append(record)
 
-                for code, rows in grouped.items():
-                    chosen = cls._nearest_on_or_before(rows, target)
+                for target_spec in targets:
+                    target = target_spec["target"]
+                    lower = target - timedelta(days=cls.WINDOW_DAYS)
+                    upper = target + timedelta(days=cls.WINDOW_DAYS)
+                    candidates = [
+                        record
+                        for record in grouped.get(target_spec["scheme_code"], [])
+                        if lower <= record["date"] <= upper
+                    ]
+                    chosen = cls._nearest_on_or_before(candidates, target)
                     if chosen:
-                        selected[code][field] = chosen
+                        selected[target_spec["product_id"]][field] = chosen
 
-        return selected, failed
+        return selected, failed, len(requests_to_make)
+
+    @classmethod
+    def _validated_metric(cls, value):
+        """Return only finite values representable by Decimal(12, 6)."""
+        if value is None or not value.is_finite():
+            return None
+        if abs(value) > Decimal("999999.999999"):
+            logger.warning(
+                "Skipping AMFI performance metric outside Decimal(12, 6) range: %s",
+                value,
+            )
+            return None
+        return value
 
     @classmethod
     def _return_percent(cls, latest_nav, historical_nav, elapsed_days=None):
-        if latest_nav is None or historical_nav in (None, Decimal("0")):
+        if (
+            latest_nav is None
+            or historical_nav is None
+            or latest_nav <= 0
+            or historical_nav <= 0
+        ):
             return None
 
-        ratio = latest_nav / historical_nav
-        if elapsed_days is not None and elapsed_days > 365:
-            return (ratio ** (cls.ANNUAL_DAYS / Decimal(str(elapsed_days))) - Decimal("1")) * Decimal("100")
+        try:
+            ratio = latest_nav / historical_nav
+            if elapsed_days is not None and elapsed_days > 365:
+                value = (
+                    ratio ** (cls.ANNUAL_DAYS / Decimal(str(elapsed_days)))
+                    - Decimal("1")
+                ) * Decimal("100")
+            else:
+                value = (ratio - Decimal("1")) * Decimal("100")
+        except DecimalException:
+            return None
 
-        return (ratio - Decimal("1")) * Decimal("100")
+        return cls._validated_metric(value)
+
+    @classmethod
+    def _calculate_cagr(cls, latest_nav, latest_date, periods):
+        """Calculate CAGR only from a genuine annual-or-longer NAV interval."""
+        if latest_nav is None or latest_nav <= 0:
+            return None
+
+        annual_fields = {"return_1y", "return_3y", "return_5y"}
+        for field, _months in reversed(cls.PERIODS):
+            if field not in annual_fields:
+                continue
+            record = periods.get(field)
+            if (
+                not record
+                or record["nav"] is None
+                or record["nav"] <= 0
+            ):
+                continue
+
+            elapsed_days = (latest_date - record["date"]).days
+            if elapsed_days < 365:
+                continue
+
+            years = Decimal(str(elapsed_days)) / cls.ANNUAL_DAYS
+            try:
+                value = (
+                    (latest_nav / record["nav"])
+                    ** (Decimal("1") / years)
+                    - Decimal("1")
+                ) * Decimal("100")
+            except DecimalException:
+                continue
+
+            value = cls._validated_metric(value)
+            if value is not None:
+                return value
+
+        return None
 
     @classmethod
     def refresh(cls):
@@ -331,28 +461,27 @@ class AMFIPerformanceService:
                 "failed": 0,
             }
 
-        latest_date = (
-            max(snapshot.date for snapshot in latest_snapshots.values())
-            if latest_snapshots
-            else timezone.localdate()
-        )
-        required_fields = set()
+        reference_dates = {}
+        required_fields_by_product = {}
         all_period_fields = {field for field, _months in cls.PERIODS}
+        fallback_date = timezone.localdate()
         for product in products_needing_history:
             latest = latest_snapshots.get(product.id)
-            if latest is None:
-                required_fields.update(all_period_fields)
-                continue
-            required_fields.update(
-                field
-                for field, _months in cls.PERIODS
-                if getattr(latest, field) is None
+            reference_dates[product.id] = latest.date if latest else fallback_date
+            required_fields_by_product[product.id] = (
+                {
+                    field
+                    for field, _months in cls.PERIODS
+                    if getattr(latest, field) is None
+                }
+                if latest is not None
+                else set(all_period_fields)
             )
 
-        history, failed = cls._load_required_history(
+        history, failed, history_requests = cls._load_required_history(
             products_needing_history,
-            latest_date,
-            required_fields=required_fields,
+            reference_dates,
+            required_fields_by_product=required_fields_by_product,
         )
 
         # Accumulate observations and metric changes in memory, then persist
@@ -364,12 +493,7 @@ class AMFIPerformanceService:
 
         for product in products_needing_history:
             latest = latest_snapshots.get(product.id)
-            code = str(
-                product.external_identifier
-                or getattr(getattr(product, "mutual_fund", None), "scheme_code", "")
-                or ""
-            )
-            periods = history.get(code, {})
+            periods = history.get(product.id, {})
 
             if latest is None and periods:
                 latest_record = max(
@@ -405,11 +529,15 @@ class AMFIPerformanceService:
                 snapshots_to_upsert.setdefault((product.id, record["date"]), snapshot)
 
                 elapsed_days = (latest.date - record["date"]).days
-                values[field] = cls._return_percent(
+                if elapsed_days <= 0:
+                    continue
+                value = cls._return_percent(
                     latest.nav_or_value,
                     record["nav"],
                     elapsed_days=elapsed_days,
                 )
+                if value is not None:
+                    values[field] = value
 
             if not values:
                 continue
@@ -417,29 +545,13 @@ class AMFIPerformanceService:
             for field, value in values.items():
                 setattr(latest, field, value)
 
-            # CAGR uses the longest available annual period. IDCW schemes
-            # have already been excluded because distributions are absent
-            # from the NAV series.
-            for field, _months in reversed(cls.PERIODS):
-                record = periods.get(field)
-                if (
-                    not record
-                    or record["nav"] in (None, Decimal("0"))
-                    or latest.nav_or_value in (None, Decimal("0"))
-                ):
-                    continue
-                years = (
-                    Decimal(str((latest.date - record["date"]).days))
-                    / Decimal("365.2425")
-                )
-                if years > 0:
-                    latest.cagr = (
-                        (latest.nav_or_value / record["nav"])
-                        ** (Decimal("1") / years)
-                        - Decimal("1")
-                    ) * Decimal("100")
-                    break
-
+            # Never annualize a one-month observation as CAGR. Use only
+            # 1Y/3Y/5Y observations that span at least 365 days.
+            latest.cagr = cls._calculate_cagr(
+                latest.nav_or_value,
+                latest.date,
+                periods,
+            )
             latest_updates.append(latest)
             metrics_updated += 1
 
@@ -473,7 +585,7 @@ class AMFIPerformanceService:
 
         return {
             "products": len(products),
-            "history_requests": len(required_fields),
+            "history_requests": history_requests,
             "snapshots": len(snapshots_to_upsert),
             "metrics_updated": metrics_updated,
             "failed": failed,

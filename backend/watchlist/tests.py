@@ -831,6 +831,109 @@ class WatchListTests(TestCase):
         self.assertEqual(latest.return_1m, Decimal("10.000000"))
 
 
+    @patch.object(AMFIPerformanceService, "download_history")
+    def test_performance_refresh_uses_each_products_own_latest_nav_date(self, mocked_download):
+        recent_date = date(2026, 9, 15)
+        stale_date = date(2022, 1, 27)
+        recent_target = AMFIPerformanceService._subtract_months(recent_date, 1)
+        stale_target = AMFIPerformanceService._subtract_months(stale_date, 1)
+
+        recent = InvestmentProduct.objects.create(
+            product_type=ProductType.MUTUAL_FUND,
+            name="Recent NAV Fund",
+            external_identifier="RECENT-101",
+            identity_key="MUTUAL_FUND:SCHEME:RECENT-101",
+            source="AMFI",
+        )
+        MutualFundProduct.objects.create(product=recent, scheme_code="RECENT-101", option="Growth")
+        recent_latest = PerformanceSnapshot.objects.create(
+            product=recent,
+            date=recent_date,
+            nav_or_value=Decimal("110"),
+            source="AMFI",
+        )
+
+        stale = InvestmentProduct.objects.create(
+            product_type=ProductType.MUTUAL_FUND,
+            name="Stale NAV Fund",
+            external_identifier="STALE-202",
+            identity_key="MUTUAL_FUND:SCHEME:STALE-202",
+            source="AMFI",
+        )
+        MutualFundProduct.objects.create(product=stale, scheme_code="STALE-202", option="Growth")
+        stale_latest = PerformanceSnapshot.objects.create(
+            product=stale,
+            date=stale_date,
+            nav_or_value=Decimal("220"),
+            source="AMFI",
+        )
+
+        def history_response(start_date, end_date):
+            if start_date.year >= 2026:
+                return (
+                    "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
+                    "Scheme Name;Net Asset Value;Date\\n"
+                    f"RECENT-101;INFRECENT;-;Recent NAV Fund;100;"
+                    f"{recent_target.strftime('%d-%b-%Y')}\\n"
+                )
+            return (
+                "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
+                "Scheme Name;Net Asset Value;Date\\n"
+                f"STALE-202;INFSTALE;-;Stale NAV Fund;200;"
+                f"{stale_target.strftime('%d-%b-%Y')}\\n"
+            )
+
+        mocked_download.side_effect = history_response
+
+        with patch.object(
+            AMFIPerformanceService,
+            "PERIODS",
+            (("return_1m", 1),),
+        ):
+            result = AMFIPerformanceService.refresh()
+
+        recent_latest.refresh_from_db()
+        stale_latest.refresh_from_db()
+
+        self.assertEqual(mocked_download.call_count, 2)
+        self.assertEqual(result["history_requests"], 2)
+        self.assertEqual(recent_latest.return_1m, Decimal("10.000000"))
+        self.assertEqual(stale_latest.return_1m, Decimal("10.000000"))
+        # A single monthly observation must never be used to manufacture CAGR.
+        self.assertIsNone(recent_latest.cagr)
+        self.assertIsNone(stale_latest.cagr)
+
+    def test_performance_cagr_ignores_subannual_history(self):
+        latest_date = date(2022, 1, 27)
+        short_history = {
+            "return_5y": {
+                "date": date(2021, 12, 16),
+                "nav": Decimal("0.1337"),
+            }
+        }
+
+        with patch.object(
+            AMFIPerformanceService,
+            "PERIODS",
+            (("return_5y", 60),),
+        ):
+            cagr = AMFIPerformanceService._calculate_cagr(
+                Decimal("0.5342"),
+                latest_date,
+                short_history,
+            )
+
+        self.assertIsNone(cagr)
+
+    def test_performance_return_rejects_values_outside_decimal_field_range(self):
+        value = AMFIPerformanceService._return_percent(
+            Decimal("100"),
+            Decimal("0.000001"),
+            elapsed_days=30,
+        )
+        self.assertIsNone(value)
+
+
 class BenchmarkPerformanceTests(TestCase):
     @patch("watchlist.services.performance.requests.get")
     def test_idcw_performance_refresh_clears_nav_returns_without_history_requests(self, mocked_get):

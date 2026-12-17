@@ -209,12 +209,14 @@ class BackgroundWatchListRefreshService:
                     setattr(latest, field, value)
                     update_fields.append(field)
 
-                latest.cagr = AMFIPerformanceService._calculate_cagr(
+                calculated_cagr = AMFIPerformanceService._calculate_cagr(
                     latest.nav_or_value,
                     latest.date,
                     periods,
                 )
-                update_fields.append("cagr")
+                if calculated_cagr is not None or latest.cagr is None:
+                    latest.cagr = calculated_cagr
+                    update_fields.append("cagr")
                 latest.save(update_fields=list(dict.fromkeys(update_fields)))
                 metrics_updated += 1
 

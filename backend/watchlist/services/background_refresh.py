@@ -152,10 +152,23 @@ class BackgroundWatchListRefreshService:
                 "failed": 0,
             }
 
-        latest_date = max(snapshot.date for snapshot in latest_snapshots.values())
-        # All six HTTP requests happen before the corresponding DB writes.
-        history, failed = AMFIPerformanceService._load_required_history(
-            needing, latest_date
+        reference_dates = {
+            product.id: latest_snapshots[product.id].date
+            for product in needing
+        }
+        required_fields_by_product = {
+            product.id: {
+                field
+                for field, _months in AMFIPerformanceService.PERIODS
+                if getattr(latest_snapshots[product.id], field) is None
+            }
+            for product in needing
+        }
+        # Fetch merged AMFI windows before the corresponding DB writes.
+        history, failed, history_requests = AMFIPerformanceService._load_required_history(
+            needing,
+            reference_dates,
+            required_fields_by_product=required_fields_by_product,
         )
         snapshots_written = metrics_updated = 0
 
@@ -163,7 +176,7 @@ class BackgroundWatchListRefreshService:
             latest = latest_snapshots.get(product.id)
             if latest is None:
                 continue
-            periods = history.get(str(product.external_identifier or ""), {})
+            periods = history.get(product.id, {})
             values = {}
             for field, _ in AMFIPerformanceService.PERIODS:
                 record = periods.get(field)
@@ -179,9 +192,16 @@ class BackgroundWatchListRefreshService:
                     },
                 )
                 snapshots_written += 1
-                values[field] = AMFIPerformanceService._return_percent(
-                    latest.nav_or_value, record["nav"]
+                elapsed_days = (latest.date - record["date"]).days
+                if elapsed_days <= 0:
+                    continue
+                value = AMFIPerformanceService._return_percent(
+                    latest.nav_or_value,
+                    record["nav"],
+                    elapsed_days=elapsed_days,
                 )
+                if value is not None:
+                    values[field] = value
 
             if values:
                 update_fields = []
@@ -189,25 +209,18 @@ class BackgroundWatchListRefreshService:
                     setattr(latest, field, value)
                     update_fields.append(field)
 
-                for field, _months in reversed(AMFIPerformanceService.PERIODS):
-                    record = periods.get(field)
-                    if not record or record["nav"] in (None, Decimal("0")) or latest.nav_or_value in (None, Decimal("0")):
-                        continue
-                    years = Decimal(str((latest.date - record["date"]).days)) / Decimal("365.2425")
-                    if years > 0:
-                        latest.cagr = (
-                            (latest.nav_or_value / record["nav"]) ** (Decimal("1") / years)
-                            - Decimal("1")
-                        ) * Decimal("100")
-                        update_fields.append("cagr")
-                        break
-
+                latest.cagr = AMFIPerformanceService._calculate_cagr(
+                    latest.nav_or_value,
+                    latest.date,
+                    periods,
+                )
+                update_fields.append("cagr")
                 latest.save(update_fields=list(dict.fromkeys(update_fields)))
                 metrics_updated += 1
 
         return {
             "products": len(products),
-            "history_requests": len(AMFIPerformanceService.PERIODS),
+            "history_requests": history_requests,
             "snapshots": snapshots_written,
             "metrics_updated": metrics_updated,
             "failed": failed,

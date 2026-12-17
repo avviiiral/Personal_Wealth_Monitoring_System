@@ -135,12 +135,37 @@ class BackgroundWatchListRefreshService:
         ).order_by("-date"):
             latest_snapshots.setdefault(snapshot.product_id, snapshot)
 
+        idcw_product_ids = {
+            product.id
+            for product in products
+            if AMFIPerformanceService._is_idcw_option(
+                getattr(getattr(product, "mutual_fund", None), "option", None)
+            )
+        }
+        if idcw_product_ids:
+            PerformanceSnapshot.objects.filter(
+                product_id__in=idcw_product_ids,
+                source="AMFI",
+            ).update(
+                return_1m=None,
+                return_3m=None,
+                return_6m=None,
+                return_1y=None,
+                return_3y=None,
+                return_5y=None,
+                cagr=None,
+            )
+
         needing = [
             product for product in products
-            if latest_snapshots.get(product.id)
-            and any(
-                getattr(latest_snapshots[product.id], field) is None
-                for field, _ in AMFIPerformanceService.PERIODS
+            if product.id not in idcw_product_ids
+            and latest_snapshots.get(product.id)
+            and (
+                latest_snapshots[product.id].cagr is None
+                or any(
+                    getattr(latest_snapshots[product.id], field) is None
+                    for field, _ in AMFIPerformanceService.PERIODS
+                )
             )
         ]
         if not needing:
@@ -156,14 +181,24 @@ class BackgroundWatchListRefreshService:
             product.id: latest_snapshots[product.id].date
             for product in needing
         }
-        required_fields_by_product = {
-            product.id: {
-                field
-                for field, _months in AMFIPerformanceService.PERIODS
-                if getattr(latest_snapshots[product.id], field) is None
-            }
-            for product in needing
+        required_fields_by_product = {}
+        all_period_fields = {
+            field for field, _months in AMFIPerformanceService.PERIODS
         }
+        for product in needing:
+            latest = latest_snapshots[product.id]
+            missing_fields = {
+                field
+                for field in all_period_fields
+                if getattr(latest, field) is None
+            }
+            if latest.cagr is None:
+                missing_fields.update(
+                    field
+                    for field in ("return_1y", "return_3y", "return_5y")
+                    if field in all_period_fields
+                )
+            required_fields_by_product[product.id] = missing_fields
         # Fetch merged AMFI windows before the corresponding DB writes.
         history, failed, history_requests = AMFIPerformanceService._load_required_history(
             needing,

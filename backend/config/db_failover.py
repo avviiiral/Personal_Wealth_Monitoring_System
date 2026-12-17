@@ -254,6 +254,15 @@ def _wait_for_postgres_standby(db, target, timeout):
         time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
 
+def _startup_log_tail(path, max_lines=30):
+    """Return recent PostgreSQL startup diagnostics without masking the original error."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return f"Unable to read PostgreSQL startup log {path}: {exc}"
+    return "\n".join(lines[-max_lines:])
+
+
 def ensure_postgres_standby(config, db):
     """Start the configured PostgreSQL standby when it is stopped.
 
@@ -364,29 +373,48 @@ def ensure_postgres_standby(config, db):
             "-w",
             "start",
         ]
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout + 15,
-            check=False,
-        )
-        output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
+        # Do not capture pg_ctl stdout/stderr with PIPE here. On Windows,
+        # the PostgreSQL postmaster spawned by pg_ctl can inherit those pipe
+        # handles. Python's communicate() then waits for EOF from a long-lived
+        # postgres.exe process and Django never completes app initialization.
+        # PostgreSQL server output is already redirected to startup_log via -l.
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout + 15,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # pg_ctl may have timed out after the postmaster became available.
+            if _wait_for_postgres_standby(db, target, min(timeout, 5)):
+                logger.info("PostgreSQL standby became ready while pg_ctl was timing out.")
+                return True
+            diagnostics = _startup_log_tail(startup_log)
+            raise RuntimeError(
+                f"pg_ctl did not finish starting the PostgreSQL standby within "
+                f"{timeout + 15:g} seconds. Startup log: "
+                f"{diagnostics or 'no startup diagnostics available'}"
+            ) from exc
 
+        diagnostics = _startup_log_tail(startup_log)
         if result.returncode != 0:
             # A concurrent/manual start can win the race after pg_ctl status.
             if _wait_for_postgres_standby(db, target, min(timeout, 5)):
                 logger.info("PostgreSQL standby became ready during a concurrent start.")
                 return True
             raise RuntimeError(
-                f"pg_ctl could not start the PostgreSQL standby (exit {result.returncode}): "
-                f"{output or 'no diagnostic output'}"
+                f"pg_ctl could not start the PostgreSQL standby (exit {result.returncode}). "
+                f"Startup log: {diagnostics or 'no startup diagnostics available'}"
             )
 
         if not _wait_for_postgres_standby(db, target, timeout):
             raise RuntimeError(
                 f"PostgreSQL standby did not become reachable on {target['HOST']}:{port} "
-                f"within {timeout:g} seconds. {output}"
+                f"within {timeout:g} seconds. Startup log: "
+                f"{diagnostics or 'no startup diagnostics available'}"
             )
 
         logger.info(

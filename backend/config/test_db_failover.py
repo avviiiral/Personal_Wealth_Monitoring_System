@@ -1,6 +1,7 @@
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -132,3 +133,114 @@ class PostgresConfigTests(SimpleTestCase):
         with mock.patch.dict(os.environ, {"POSTGRES_BACKUP_PORT": "5432"}, clear=True):
             with self.assertRaises(RuntimeError):
                 db_failover.configure(self.database(), Path(tempfile.gettempdir()))
+
+
+
+class PostgresStandbyAutostartTests(SimpleTestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+        self.data_dir = self.root / "standby"
+        self.data_dir.mkdir()
+        (self.data_dir / "standby.signal").touch()
+
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        executable_name = "pg_ctl.exe" if os.name == "nt" else "pg_ctl"
+        (self.bin_dir / executable_name).touch()
+
+        self.db = {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": "pwms",
+            "USER": "pwms_user",
+            "PASSWORD": "test-password",
+            "HOST": "localhost",
+            "PORT": "5432",
+            "CONN_MAX_AGE": 60,
+        }
+        env = {
+            "DB_BACKUP_ENABLED": "true",
+            "POSTGRES_BACKUP_HOST": "127.0.0.1",
+            "POSTGRES_BACKUP_PORT": "5433",
+            "DB_BACKUP_AUTOSTART_STANDBY": "true",
+            "POSTGRES_STANDBY_DATA_DIR": str(self.data_dir),
+            "POSTGRES_BIN_DIR": str(self.bin_dir),
+            "POSTGRES_STANDBY_LISTEN_ADDRESSES": "127.0.0.1",
+            "DB_STANDBY_START_TIMEOUT_SECONDS": "5",
+            "DB_STANDBY_RESTART_INTERVAL_SECONDS": "10",
+            "DB_FAILOVER_MARKER": str(self.root / ".db_failover"),
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.config = db_failover.configure(self.db, self.root)
+
+    def test_does_not_start_when_standby_autostart_is_disabled(self):
+        config = dict(self.config, autostart_standby=False)
+        with mock.patch.object(db_failover.subprocess, "run") as run:
+            self.assertFalse(db_failover.ensure_postgres_standby(config, self.db))
+        run.assert_not_called()
+
+    def test_does_not_start_when_persistent_failover_marker_exists(self):
+        self.config["marker"].write_text('{"HOST":"127.0.0.1","PORT":"5433"}')
+        with mock.patch.object(db_failover.subprocess, "run") as run:
+            self.assertFalse(db_failover.ensure_postgres_standby(self.config, self.db))
+        run.assert_not_called()
+
+    def test_recognizes_an_already_running_standby_without_starting_another(self):
+        with mock.patch.object(
+            db_failover, "_postgres_standby_is_recovering", return_value=True
+        ), mock.patch.object(db_failover.subprocess, "run") as run:
+            self.assertTrue(db_failover.ensure_postgres_standby(self.config, self.db))
+        run.assert_not_called()
+
+    def test_starts_stopped_standby_and_waits_until_it_is_recovering(self):
+        status_result = subprocess.CompletedProcess(
+            args=["pg_ctl", "status"],
+            returncode=3,
+            stdout="pg_ctl: no server running\n",
+            stderr="",
+        )
+        start_result = subprocess.CompletedProcess(
+            args=["pg_ctl", "start"],
+            returncode=0,
+            stdout="server started\n",
+            stderr="",
+        )
+        with (
+            mock.patch.object(
+                db_failover,
+                "_postgres_standby_is_recovering",
+                side_effect=[None, True],
+            ),
+            mock.patch.object(
+                db_failover.subprocess,
+                "run",
+                side_effect=[status_result, start_result],
+            ) as run,
+            mock.patch.object(db_failover.time, "sleep"),
+        ):
+            self.assertTrue(db_failover.ensure_postgres_standby(self.config, self.db))
+
+        self.assertEqual(run.call_count, 2)
+        start_command = run.call_args_list[1].args[0]
+        self.assertIn("-p 5433", start_command[start_command.index("-o") + 1])
+        self.assertEqual(start_command[-1], "start")
+        self.assertNotEqual(
+            Path(start_command[start_command.index("-l") + 1]).parent,
+            self.data_dir,
+        )
+
+    def test_refuses_to_start_an_endpoint_that_is_not_a_standby(self):
+        with mock.patch.object(
+            db_failover, "_postgres_standby_is_recovering", return_value=False
+        ), mock.patch.object(db_failover.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "not in recovery"):
+                db_failover.ensure_postgres_standby(self.config, self.db)
+        run.assert_not_called()
+
+    def test_requires_standby_signal_before_running_pg_ctl(self):
+        (self.data_dir / "standby.signal").unlink()
+        with mock.patch.object(db_failover.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "standby.signal"):
+                db_failover.ensure_postgres_standby(self.config, self.db)
+        run.assert_not_called()

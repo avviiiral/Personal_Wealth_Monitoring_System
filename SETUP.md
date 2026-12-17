@@ -963,25 +963,51 @@ python manage.py db_failover --reset   # stop the server first; return to the pr
 
 > To start over with an empty database, delete `db.backup.sqlite3` and `data/.db_failover` along with `db.sqlite3`. Otherwise PWMS treats the missing database as a failure.
 
-**PostgreSQL** (version 12 or newer) needs a streaming replica. PostgreSQL keeps it current; PWMS promotes it. Example with the standby on the same Windows machine, port 5433 (run `bin` tools from your PostgreSQL install folder):
+**PostgreSQL** (version 12 or newer) needs a separately configured streaming replica. PostgreSQL keeps it current; PWMS promotes it after the primary remains unavailable for the configured grace period.
 
-```powershell
-# 1. On the primary, as the postgres superuser. Replicator role, a capped slot, promote right.
-psql -U postgres -d pwms -c "CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'choose-another-password';"
-psql -U postgres -d pwms -c "GRANT EXECUTE ON FUNCTION pg_promote(boolean, integer) TO pwms_user;"
-psql -U postgres -c "ALTER SYSTEM SET max_slot_wal_keep_size = '2GB';"
-psql -U postgres -c "SELECT pg_reload_conf();"
+After creating the replication role, granting promotion permission in the application database, configuring the primary's replication authentication, and creating a base backup, point PWMS at the existing standby:
 
-# 2. Clone the primary into an empty folder and start it on port 5433.
-pg_basebackup -h localhost -p 5432 -U replicator -D C:\pwms_standby -R -X stream -C -S pwms_standby -P
-pg_ctl -D C:\pwms_standby -o "-p 5433" -l C:\pwms_standby.log start
+```env
+POSTGRES_BACKUP_HOST=127.0.0.1
+POSTGRES_BACKUP_PORT=5433
 ```
 
-Add `POSTGRES_BACKUP_PORT=5433` (and `POSTGRES_BACKUP_HOST` if it is another machine) to `.env`, restart, and check with `db_failover`: it must show `Is a replica: True`, `Streaming now: True`, `May be promoted: True`. To start the standby with Windows, use `pg_ctl register -N pwms-standby -D C:\pwms_standby -o "-p 5433"` in an administrator shell. On Linux packages that keep config in `/etc`, create the standby cluster with your distribution's tools.
+### Start the PostgreSQL standby from the PWMS backend (optional)
 
-After a PostgreSQL failover the standby **is** the primary and there is no spare. Do not restart the old server for PWMS. To recover: stop PWMS, run `db_failover --reset`, set `POSTGRES_PORT` to the promoted server's port, clear `POSTGRES_BACKUP_*`, start PWMS, then build a new standby from it.
+PWMS can start an **existing** PostgreSQL standby when the Django serving process starts, and retry startup if that standby process stops while the backend remains running. This avoids a separate Windows service or Task Scheduler task. It does not create a replica: the data directory must already have been populated with `pg_basebackup -R`, and it must contain `standby.signal`.
 
-Limits: run one PWMS web server; if PWMS runs on a different machine from the primary, a network cut between them also triggers promotion.
+Set these values in `backend/.env` after creating and validating the standby:
+
+```env
+DB_BACKUP_ENABLED=True
+POSTGRES_BACKUP_HOST=127.0.0.1
+POSTGRES_BACKUP_PORT=5433
+
+DB_BACKUP_AUTOSTART_STANDBY=True
+POSTGRES_BIN_DIR=C:\\Program Files\\PostgreSQL\\18\\bin
+POSTGRES_STANDBY_DATA_DIR=C:\\Users\\<your-user>\\PWMS_Postgres_Standby
+POSTGRES_STANDBY_LISTEN_ADDRESSES=127.0.0.1
+DB_STANDBY_START_TIMEOUT_SECONDS=30
+DB_STANDBY_RESTART_INTERVAL_SECONDS=30
+```
+
+On Linux, set `POSTGRES_BIN_DIR` to the PostgreSQL `bin` directory and `POSTGRES_STANDBY_DATA_DIR` to the existing standby cluster directory. If `POSTGRES_BIN_DIR` is omitted, PWMS looks for `pg_ctl` on `PATH`. Leave `POSTGRES_STANDBY_LISTEN_ADDRESSES` blank to retain the cluster's configured `listen_addresses`.
+
+The backend starts the standby only when there is no persistent failover marker and the standby endpoint is not already a PostgreSQL standby. It checks `pg_ctl status`, uses a startup lock to avoid duplicate starts across backend workers, writes the `pg_ctl` startup log under `backend/logs` by default, and verifies `pg_is_in_recovery()` through the configured standby connection. It never deletes a PID file, recreates a data directory, or starts an endpoint that is reachable but is not in recovery. Startup failures are logged and retried at `DB_STANDBY_RESTART_INTERVAL_SECONDS` while the backend remains running. Stopping Django does not stop PostgreSQL.
+
+Keep `DB_BACKUP_AUTOSTART_STANDBY=False` when a service manager already owns the standby lifecycle. The opt-in backend manager is intended for a single PWMS serving deployment; it is not a distributed PostgreSQL cluster manager. On Windows, a login-only task also cannot guarantee startup before user sign-in or after a user session ends.
+
+Check the configuration with:
+
+```powershell
+python manage.py db_failover
+```
+
+A healthy standby should report `Is a replica: True`, `Streaming now: True`, and `May be promoted: True`. Test standby startup and failover in an isolated environment before relying on it for production data.
+
+After a PostgreSQL failover the standby **is** the primary and there is no spare. Do not restart the old server for PWMS. To recover, stop the backend, verify which server contains the newest committed data, and rebuild streaming replication from the promoted primary before resetting PWMS to the intended primary endpoint. Never point PWMS back at a stale former primary.
+
+Limits: run one PWMS serving deployment. If PWMS runs on a different machine from the primary, a network cut between them can also trigger promotion. Two PostgreSQL instances on one machine do not protect against machine, power, or shared-disk failure.
 
 ### SQLite
 

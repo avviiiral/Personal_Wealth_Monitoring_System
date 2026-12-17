@@ -11,10 +11,12 @@ primary that comes back (now stale) is ignored until `manage.py db_failover --re
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -48,12 +50,46 @@ def configure(db, base_dir):
             db["OPTIONS"] = {**db.get("OPTIONS", {}), "connect_timeout": 5}
 
     marker = Path(os.environ.get("DB_FAILOVER_MARKER", "").strip() or base_dir / "data" / ".db_failover")
+    autostart_standby = (
+        enabled
+        and not sqlite
+        and os.environ.get("DB_BACKUP_AUTOSTART_STANDBY", "false").strip().lower()
+        in ("true", "1", "yes")
+    )
+    standby_data_dir = os.environ.get("POSTGRES_STANDBY_DATA_DIR", "").strip()
+    postgres_bin_dir = os.environ.get("POSTGRES_BIN_DIR", "").strip()
+    standby_listen_addresses = os.environ.get("POSTGRES_STANDBY_LISTEN_ADDRESSES", "").strip()
+    try:
+        standby_start_timeout = float(
+            os.environ.get("DB_STANDBY_START_TIMEOUT_SECONDS", "30").strip() or 30
+        )
+        standby_restart_interval = float(
+            os.environ.get("DB_STANDBY_RESTART_INTERVAL_SECONDS", "30").strip() or 30
+        )
+    except ValueError as exc:
+        raise RuntimeError("Standby startup and retry intervals must be numeric.") from exc
+    if standby_start_timeout <= 0 or standby_restart_interval <= 0:
+        raise RuntimeError("Standby startup and retry intervals must be greater than zero.")
+
+    logs_dir = base_dir / "logs"
     config = {
         "marker": marker,
         "primary": {key: db[key] for key in ("NAME", "HOST", "PORT") if key in db},
         "backup": backup,
         "check_seconds": float(os.environ.get("DB_CHECK_SECONDS", "").strip() or 5),
         "after_seconds": float(os.environ.get("DB_FAILOVER_AFTER_SECONDS", "").strip() or 30),
+        "autostart_standby": autostart_standby and backup is not None,
+        "standby_data_dir": Path(standby_data_dir).expanduser() if standby_data_dir else None,
+        "postgres_bin_dir": Path(postgres_bin_dir).expanduser() if postgres_bin_dir else None,
+        "standby_listen_addresses": standby_listen_addresses,
+        "standby_start_timeout": standby_start_timeout,
+        "standby_restart_interval": standby_restart_interval,
+        # Keep pg_ctl's startup log outside PostgreSQL's own data/log directory.
+        "standby_startup_log": Path(
+            os.environ.get("POSTGRES_STANDBY_STARTUP_LOG", "").strip()
+            or logs_dir / "postgres_standby_startup.log"
+        ).expanduser(),
+        "standby_start_lock": logs_dir / ".postgres_standby_start.lock",
     }
 
     if marker.exists():
@@ -116,6 +152,252 @@ def pg_connect(db, target):
     )
 
 
+def _pg_ctl_executable(config):
+    """Resolve pg_ctl without assuming that PostgreSQL's bin folder is on PATH."""
+    bin_dir = config.get("postgres_bin_dir")
+    names = ("pg_ctl.exe", "pg_ctl") if os.name == "nt" else ("pg_ctl", "pg_ctl.exe")
+
+    if bin_dir:
+        for name in names:
+            candidate = Path(bin_dir) / name
+            if candidate.is_file():
+                return str(candidate)
+        raise FileNotFoundError(
+            f"pg_ctl was not found in POSTGRES_BIN_DIR: {bin_dir}"
+        )
+
+    for name in names:
+        executable = shutil.which(name)
+        if executable:
+            return executable
+
+    raise FileNotFoundError(
+        "pg_ctl was not found. Set POSTGRES_BIN_DIR or add PostgreSQL bin to PATH."
+    )
+
+
+def _postgres_standby_is_recovering(db, target):
+    """Return True for a streaming standby, False for a primary, or None if unreachable."""
+    import psycopg
+
+    try:
+        with pg_connect(db, target) as con:
+            return bool(con.execute("SELECT pg_is_in_recovery()").fetchone()[0])
+    except psycopg.OperationalError as exc:
+        # Authentication and database-selection failures are configuration errors,
+        # not evidence that the server is merely starting or temporarily offline.
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate and (sqlstate.startswith("28") or sqlstate.startswith("3D")):
+            raise
+        return None
+
+
+@contextmanager
+def _exclusive_file_lock(path):
+    """Serialize standby startup across Django worker processes."""
+    lock_path = Path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with lock_path.open("a+b") as handle:
+        acquired = False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0, os.SEEK_END)
+                if handle.tell() == 0:
+                    handle.write(b"\0")
+                    handle.flush()
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                except OSError:
+                    acquired = False
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                except BlockingIOError:
+                    acquired = False
+
+            yield acquired
+        finally:
+            if acquired:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _wait_for_postgres_standby(db, target, timeout):
+    """Wait until the configured endpoint accepts connections as a standby."""
+    deadline = time.monotonic() + timeout
+    while True:
+        state = _postgres_standby_is_recovering(db, target)
+        if state is True:
+            return True
+        if state is False:
+            raise RuntimeError(
+                "The configured standby endpoint is reachable but is not in recovery; "
+                "refusing to use or restart it as a standby."
+            )
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+
+
+def ensure_postgres_standby(config, db):
+    """Start the configured PostgreSQL standby when it is stopped.
+
+    This function never creates, replaces, promotes, or deletes a data directory.
+    It only starts an existing cluster that contains standby.signal. A failover
+    marker suppresses startup because the standby may already have been promoted.
+    """
+    if not config.get("autostart_standby") or config.get("backup") is None:
+        return False
+    if config["marker"].exists():
+        return False
+
+    data_dir = config.get("standby_data_dir")
+    if data_dir is None:
+        raise RuntimeError(
+            "DB_BACKUP_AUTOSTART_STANDBY is enabled but "
+            "POSTGRES_STANDBY_DATA_DIR is not configured."
+        )
+    data_dir = Path(data_dir).expanduser()
+    if not data_dir.is_dir():
+        raise RuntimeError(f"PostgreSQL standby data directory does not exist: {data_dir}")
+    if not (data_dir / "standby.signal").is_file():
+        raise RuntimeError(
+            f"{data_dir} does not contain standby.signal; refusing to start it as a standby."
+        )
+
+    target = config["backup"]
+    try:
+        port = int(target["PORT"])
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("POSTGRES_BACKUP_PORT must be a valid TCP port.") from exc
+    if not 1 <= port <= 65535:
+        raise RuntimeError("POSTGRES_BACKUP_PORT must be between 1 and 65535.")
+
+    timeout = config["standby_start_timeout"]
+    lock_path = config["standby_start_lock"]
+
+    with _exclusive_file_lock(lock_path) as acquired:
+        if not acquired:
+            # Another backend worker may be starting the same standby.
+            if _wait_for_postgres_standby(db, target, timeout):
+                return True
+            raise RuntimeError(
+                "Another process holds the standby startup lock, but the standby "
+                "did not become ready before the startup timeout."
+            )
+
+        state = _postgres_standby_is_recovering(db, target)
+        if state is True:
+            logger.info("PostgreSQL standby is already running on %s:%s", target["HOST"], port)
+            return True
+        if state is False:
+            raise RuntimeError(
+                "The configured standby endpoint is reachable but is not in recovery; "
+                "refusing to start another PostgreSQL instance."
+            )
+
+        pg_ctl = _pg_ctl_executable(config)
+        status = subprocess.run(
+            [pg_ctl, "-D", str(data_dir), "status"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        status_output = "\n".join(part for part in (status.stdout, status.stderr) if part).strip()
+
+        if status.returncode == 0:
+            if _wait_for_postgres_standby(db, target, timeout):
+                return True
+            raise RuntimeError(
+                "pg_ctl reports that the standby process is running, but its configured "
+                f"database endpoint did not become ready. {status_output}"
+            )
+        if status.returncode != 3:
+            raise RuntimeError(
+                "Unable to determine PostgreSQL standby process state. "
+                f"pg_ctl exited {status.returncode}: {status_output}"
+            )
+
+        startup_log = Path(config["standby_startup_log"])
+        startup_log.parent.mkdir(parents=True, exist_ok=True)
+        # The startup log is deliberately outside the PostgreSQL data directory.
+        try:
+            startup_log.resolve().relative_to(data_dir.resolve())
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError(
+                "POSTGRES_STANDBY_STARTUP_LOG must be outside POSTGRES_STANDBY_DATA_DIR."
+            )
+
+        options = [f"-p {port}"]
+        listen_addresses = config.get("standby_listen_addresses", "").strip()
+        if listen_addresses:
+            options.append(f"-c listen_addresses={listen_addresses}")
+
+        command = [
+            pg_ctl,
+            "-D",
+            str(data_dir),
+            "-l",
+            str(startup_log),
+            "-o",
+            " ".join(options),
+            "-t",
+            str(max(1, int(timeout))),
+            "-w",
+            "start",
+        ]
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 15,
+            check=False,
+        )
+        output = "\n".join(part for part in (result.stdout, result.stderr) if part).strip()
+
+        if result.returncode != 0:
+            # A concurrent/manual start can win the race after pg_ctl status.
+            if _wait_for_postgres_standby(db, target, min(timeout, 5)):
+                logger.info("PostgreSQL standby became ready during a concurrent start.")
+                return True
+            raise RuntimeError(
+                f"pg_ctl could not start the PostgreSQL standby (exit {result.returncode}): "
+                f"{output or 'no diagnostic output'}"
+            )
+
+        if not _wait_for_postgres_standby(db, target, timeout):
+            raise RuntimeError(
+                f"PostgreSQL standby did not become reachable on {target['HOST']}:{port} "
+                f"within {timeout:g} seconds. {output}"
+            )
+
+        logger.info(
+            "Started PostgreSQL standby on %s:%s from %s",
+            target["HOST"],
+            port,
+            data_dir,
+        )
+        return True
+
+
 class Monitor:
     def __init__(self, config, db):
         self.config = config
@@ -123,6 +405,24 @@ class Monitor:
         self.sqlite = db["ENGINE"].endswith("sqlite3")
         self.down_since = None
         self.synced = None
+        self.last_standby_attempt = 0.0
+
+    def ensure_standby(self, force=False):
+        """Start/restart the configured standby, with a retry interval."""
+        if not self.config.get("autostart_standby") or self.config["marker"].exists():
+            return False
+
+        now = time.monotonic()
+        retry_interval = self.config.get("standby_restart_interval", 30)
+        if not force and now - self.last_standby_attempt < retry_interval:
+            return False
+
+        self.last_standby_attempt = now
+        try:
+            return ensure_postgres_standby(self.config, self.db)
+        except Exception:
+            logger.exception("Unable to ensure PostgreSQL standby is running")
+            return False
 
     def _signature(self):
         result = []
@@ -207,6 +507,11 @@ class Monitor:
 
     def run(self):
         while True:
+            if self.config["marker"].exists():
+                return
+            # Keep a configured PostgreSQL standby available while PWMS is serving.
+            # The retry interval prevents a tight pg_ctl restart loop.
+            self.ensure_standby()
             try:
                 if self.step():
                     return
@@ -227,7 +532,15 @@ def start():
         return
     _started = True
     monitor = Monitor(config, settings.DATABASES["default"])
-    threading.Thread(target=monitor.run, name="db-failover", daemon=True).start()
+    # Try once during backend startup so the API does not depend on a separate
+    # Windows service or Task Scheduler entry. Failures are logged; the monitor
+    # keeps retrying while the backend is running.
+    monitor.ensure_standby(force=True)
+    try:
+        threading.Thread(target=monitor.run, name="db-failover", daemon=True).start()
+    except Exception:
+        _started = False
+        logger.exception("Unable to start database failover monitor")
 
 
 def restore_sqlite(config, db):

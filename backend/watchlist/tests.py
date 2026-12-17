@@ -829,6 +829,7 @@ class WatchListTests(TestCase):
         self.assertEqual(mocked_download.call_count, 1)
         self.assertEqual(result["history_requests"], 1)
         self.assertEqual(latest.return_1m, Decimal("10.000000"))
+        self.assertEqual(latest.cagr, Decimal("8"))
 
 
     @patch.object(AMFIPerformanceService, "download_history")

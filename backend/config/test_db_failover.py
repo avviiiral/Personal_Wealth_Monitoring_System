@@ -222,13 +222,46 @@ class PostgresStandbyAutostartTests(SimpleTestCase):
             self.assertTrue(db_failover.ensure_postgres_standby(self.config, self.db))
 
         self.assertEqual(run.call_count, 2)
-        start_command = run.call_args_list[1].args[0]
+        start_call = run.call_args_list[1]
+        start_command = start_call.args[0]
         self.assertIn("-p 5433", start_command[start_command.index("-o") + 1])
         self.assertEqual(start_command[-1], "start")
         self.assertNotEqual(
             Path(start_command[start_command.index("-l") + 1]).parent,
             self.data_dir,
         )
+        # The postmaster spawned by pg_ctl can inherit child handles on Windows.
+        # Use DEVNULL rather than PIPE so subprocess.run() cannot wait forever
+        # for EOF from the long-lived postgres.exe process.
+        self.assertIs(start_call.kwargs["stdin"], db_failover.subprocess.DEVNULL)
+        self.assertIs(start_call.kwargs["stdout"], db_failover.subprocess.DEVNULL)
+        self.assertIs(start_call.kwargs["stderr"], db_failover.subprocess.DEVNULL)
+        self.assertNotIn("capture_output", start_call.kwargs)
+
+    def test_accepts_standby_that_becomes_ready_during_pg_ctl_timeout(self):
+        status_result = subprocess.CompletedProcess(
+            args=["pg_ctl", "status"],
+            returncode=3,
+            stdout="",
+            stderr="",
+        )
+        timeout_error = subprocess.TimeoutExpired(
+            cmd=["pg_ctl", "start"],
+            timeout=20,
+        )
+        with (
+            mock.patch.object(
+                db_failover,
+                "_postgres_standby_is_recovering",
+                side_effect=[None, True],
+            ),
+            mock.patch.object(
+                db_failover.subprocess,
+                "run",
+                side_effect=[status_result, timeout_error],
+            ),
+        ):
+            self.assertTrue(db_failover.ensure_postgres_standby(self.config, self.db))
 
     def test_refuses_to_start_an_endpoint_that_is_not_a_standby(self):
         with mock.patch.object(

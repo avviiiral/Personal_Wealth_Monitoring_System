@@ -872,15 +872,15 @@ class WatchListTests(TestCase):
             if start_date.year >= 2026:
                 return (
                     "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
-                    "Scheme Name;Net Asset Value;Date\\n"
+                    "Scheme Name;Net Asset Value;Date\n"
                     f"101;INFRECENT;-;Recent NAV Fund;100;"
-                    f"{recent_target.strftime('%d-%b-%Y')}\\n"
+                    f"{recent_target.strftime('%d-%b-%Y')}\n"
                 )
             return (
                 "Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;"
-                "Scheme Name;Net Asset Value;Date\\n"
+                "Scheme Name;Net Asset Value;Date\n"
                 f"202;INFSTALE;-;Stale NAV Fund;200;"
-                f"{stale_target.strftime('%d-%b-%Y')}\\n"
+                f"{stale_target.strftime('%d-%b-%Y')}\n"
             )
 
         mocked_download.side_effect = history_response

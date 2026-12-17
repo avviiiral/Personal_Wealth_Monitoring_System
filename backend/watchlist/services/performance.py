@@ -446,6 +446,7 @@ class AMFIPerformanceService:
             if product.id not in idcw_product_id_set
             and (
                 latest_snapshots.get(product.id) is None
+                or latest_snapshots[product.id].cagr is None
                 or any(
                     getattr(latest_snapshots[product.id], field) is None
                     for field, _ in cls.PERIODS
@@ -468,7 +469,7 @@ class AMFIPerformanceService:
         for product in products_needing_history:
             latest = latest_snapshots.get(product.id)
             reference_dates[product.id] = latest.date if latest else fallback_date
-            required_fields_by_product[product.id] = (
+            missing_fields = (
                 {
                     field
                     for field, _months in cls.PERIODS
@@ -477,6 +478,13 @@ class AMFIPerformanceService:
                 if latest is not None
                 else set(all_period_fields)
             )
+            if latest is not None and latest.cagr is None:
+                missing_fields.update(
+                    field
+                    for field in ("return_1y", "return_3y", "return_5y")
+                    if field in all_period_fields
+                )
+            required_fields_by_product[product.id] = missing_fields
 
         history, failed, history_requests = cls._load_required_history(
             products_needing_history,

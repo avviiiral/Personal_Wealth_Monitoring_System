@@ -17,6 +17,7 @@ on:
       - "audit/**"
       - "fix/**"
       - "feature/**"
+      - "feat/**"
       - "hardening/**"
     paths:
       - "backend/**"

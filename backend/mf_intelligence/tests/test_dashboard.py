@@ -7,6 +7,7 @@ from mf_intelligence.services.dashboard import (
     build_scheme_detail,
     cap_bucket,
     categories_payload,
+    category_score_components,
     percentile_ranks,
 )
 from mf_intelligence.services.sync import STEP_BENCHMARKS, STEP_HOLDINGS, STEP_NAV, MFIntelligenceSync
@@ -30,6 +31,53 @@ class PercentileRankTests(SimpleTestCase):
         self.assertEqual(percentile_ranks({"a": 5}), {"a": 50.0})
         self.assertEqual(percentile_ranks({}), {})
         self.assertEqual(percentile_ranks({"a": None}), {})
+
+    def test_category_score_reference_ranks_average_raw_metrics(self):
+        funds = [
+            {
+                "code": "low",
+                "ter": 1.0,
+                "metrics": {"3Y": {
+                    "trailing_cagr": 1.0,
+                    "sortino_ratio": 1.0,
+                    "rolling_return_p25": 1.0,
+                    "downside_capture": 80.0,
+                    "trailing_max_drawdown": -60.0,
+                }},
+            },
+            {
+                "code": "middle",
+                "ter": 2.0,
+                "metrics": {"3Y": {
+                    "trailing_cagr": 2.0,
+                    "sortino_ratio": 2.0,
+                    "rolling_return_p25": 2.0,
+                    "downside_capture": 60.0,
+                    "trailing_max_drawdown": -20.0,
+                }},
+            },
+            {
+                "code": "high",
+                "ter": 9.0,
+                "metrics": {"3Y": {
+                    "trailing_cagr": 100.0,
+                    "sortino_ratio": 100.0,
+                    "rolling_return_p25": 100.0,
+                    "downside_capture": 20.0,
+                    "trailing_max_drawdown": -10.0,
+                }},
+            },
+        ]
+
+        components = category_score_components(funds, "3Y")
+
+        # The category's mean raw return is above two peers in this skewed
+        # distribution, so its reference must not be the mean peer percentile.
+        self.assertEqual(components["returns"], 75.0)
+        self.assertEqual(components["risk_adjusted"], 75.0)
+        self.assertEqual(components["consistency"], 75.0)
+        self.assertEqual(components["cost"], 25.0)
+        self.assertNotEqual(components["downside"], 50.0)
 
     def test_cap_bucket_rules(self):
         lookup = {"INE1": ("Large Cap", "AMFI")}

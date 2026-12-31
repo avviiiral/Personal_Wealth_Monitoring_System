@@ -114,10 +114,21 @@ Other `mf_intelligence` settings: `base_url`, `timeout_seconds` (45),
 - Calendar years appear only when the fund has a value at both year ends.
 - Category average = simple mean of the funds shown (one plan); the API's
   category median covers all plans and is shown alongside where useful.
-- Quant Score (computed in PWMS, not an API field): weighted mean of
-  percentile ranks among the funds shown for the selected horizon — returns 25%,
-  Sortino 25%, rolling-return P25 20%, downside protection (downside capture and
-  max drawdown) 20%, TER 10%; at least three components are required.
+- Quant Score (computed in PWMS, not an API field): each fund receives a weighted
+  mean of its component percentile ranks within the selected plan's peer group for
+  the selected horizon — returns 25%, Sortino 25%, rolling-return P25 20%, downside
+  protection 20%, and TER 10%; at least three components are required. Higher
+  returns, Sortino and rolling-return P25 score better; lower downside capture,
+  max drawdown (less negative) and TER score better.
+- Category reference Quant Score: first calculate the arithmetic mean of each raw
+  component metric across the funds shown, then rank that synthetic category-average
+  value against those same peers using the component's scoring direction. Downside
+  protection is the mean of the category-average downside-capture rank (lower is
+  better) and max-drawdown rank (less negative is better). The category total uses
+  the same component weights and minimum-component rule. It is not the arithmetic
+  mean of the funds' percentile component scores: averaging those peer ranks is
+  structurally centred near 50 and hides skew in the underlying metrics. Individual
+  fund scores and ranks are not changed by this category-reference calculation.
 - Calmar = horizon CAGR ÷ |horizon max drawdown|.
 - Sector style (Cyclical / Defensive / Sensitive) follows the AMFI industry map in
   `mf_intelligence/constants.py`. Fixed-income maturity is read from dates printed

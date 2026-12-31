@@ -21,6 +21,16 @@ This document tracks the security controls added to PWMS and the checks still re
 6. Run dependency vulnerability scans and update vulnerable packages with regression tests. Review frontend dependencies as well as Python dependencies.
 7. Confirm backups are encrypted and restorable, database access is least-privilege, logs have restricted access/retention, and incident-response/secret-rotation procedures are available.
 
+## Known gaps in the current code
+
+These are facts about the code on this branch, not recommendations already implemented:
+
+- `/api/auth/login/` is CSRF-exempt by design, and no login rate limiting or account lockout is implemented.
+- `/api/health/` and `/api/market-data/stocks/search/` are reachable without logging in; the search endpoint forwards the query to Yahoo Finance.
+- The API response cache defaults to per-process `LocMemCache`; set `CACHE_BACKEND` to a shared backend for multi-process deployments.
+- Background schedulers run inside every web process. Only the market-price pipeline (`pwms_refresh_pipeline`) and the investment AMFI refresh (`pwms_investment_amfi_refresh`) are protected by PostgreSQL advisory locks.
+- Dependency audits run in `.github/workflows/security-audit.yml` (`pip-audit` and `npm audit --omit=dev --audit-level=high`). Development-only npm packages are not gated.
+
 ## Scope note
 
 The current baseline improves Django's transport and browser-security defaults. It is not a substitute for a complete endpoint-by-endpoint authorization review, dependency remediation, infrastructure review, or penetration test.

@@ -4,6 +4,8 @@ Repository: https://github.com/avviiiral/Personal_Wealth_Monitoring_System
 Baseline branch: main
 Baseline commit: 8a07a59dea84996c25fff5b1dab3e483fcb58398
 
+> **Status:** historical audit plan for commit `8a07a59`. Some observations no longer describe the code. In particular, observation 4 is superseded: `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE` and `SECURE_SSL_REDIRECT` now default to `not DEBUG` (on when `DEBUG=False`). CI now runs Django checks, migration checks and tests on SQLite and PostgreSQL 16, Angular build and tests, and dependency audits (`.github/workflows/`). For the current state, see the [README](../../README.md) and [docs/operations/pwms-production-readiness.md](../operations/pwms-production-readiness.md).
+
 ## Scope and safety constraints
 
 This audit plan is based on repository files inspected on the baseline commit. It is not a claim that the entire application or its database has been executed or verified. Runtime tests, PostgreSQL access, and deployment access were not available during this review.

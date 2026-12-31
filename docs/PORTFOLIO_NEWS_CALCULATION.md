@@ -1,6 +1,6 @@
 # Portfolio News Agent — Calculation & Scoring Methodology
 
-This document describes the deterministic, zero-cost calculation pipeline used by the Portfolio News Agent on the `feature/zero-cost-news-agent` branch.
+This document describes the deterministic, zero-cost calculation pipeline used by the Portfolio News Agent. The numbers below are taken from `portfolio_news/services/` (`rule_based_analyzer.py`, `holding_matcher.py`, `alert_scoring.py`, `deduplication.py`, `unusual_activity.py`, `pipeline.py`), `filing_intelligence/services/classifier.py` and the `news` section of `backend/config/pwms_config.json`.
 
 The Portfolio News pipeline does not require a hosted AI/LLM API. News classification, portfolio matching, impact scoring, alert scoring, corporate-filing classification, deduplication, notification tiering, and unusual-activity detection are deterministic.
 
@@ -8,7 +8,7 @@ The Portfolio News pipeline does not require a hosted AI/LLM API. News classific
 
 ## 1. End-to-End Calculation Flow
 
-The system processes an article/filling through these stages:
+The system processes an article or filing through these stages:
 
 1. Build portfolio-aware news queries.
 2. Retrieve candidate news/articles.
@@ -58,9 +58,16 @@ For each portfolio holding, the query builder can use:
 - Sector-level queries.
 - Macro queries.
 
-The generated query set is capped to avoid excessive requests.
+The generated query set is capped to avoid excessive requests. The caps come from the `news` section of `pwms_config.json`:
 
-The current design can generate up to approximately **15 queries per holding**, including company, event, sector, and macro queries.
+| Setting | Default |
+|---|---:|
+| `max_queries_per_holding` | 15 |
+| `max_underlying_queries_per_holding` | 5 |
+| `max_macro_queries_per_holding` | 2 |
+| `min_symbol_length_for_standalone_query` | 3 |
+
+Event suffixes (`event_query_suffixes`) are earnings, regulatory, acquisition, management, litigation and order. Sector queries use the template `Indian {sector} sector`, and macro topics come from `macro_topics_by_sector`.
 
 These queries are used to retrieve candidate articles from the configured news source, currently including Google News RSS for the general-news path.
 
@@ -86,7 +93,7 @@ The match score is based on where and how the identifier appears.
 | Underlying name in body | 60 |
 | Underlying ISIN in title | 90 |
 | Underlying ISIN in body | 75 |
-| Sector/macro relationship | 50 |
+| Sector/macro relationship (only when `news.allow_sector_context` is `true`) | 50 |
 
 A title match is generally stronger because the title is a concentrated representation of the article's subject.
 
@@ -112,33 +119,34 @@ The matcher also exposes match strength so the pipeline can prefer stronger hold
 
 # 4. Article Relevance Score
 
-The deterministic rule-based analyzer calculates an article-level relevance score.
+The deterministic rule-based analyzer calculates an article-level relevance score. It depends on whether the headline/snippet names the holding.
 
-The current scoring model starts with a base relevance value and increases it when portfolio-specific evidence is found.
-
-The calculation is:
+**The text names the holding** (a direct identifier or a disclosed underlying):
 
 1. Start at **60**.
 2. Add **15** for each matched holding term, up to two matched terms.
-3. Add **10** when the article comes from a non-broad query.
+3. Add **10** when the article came from a query that is not broad.
 4. Cap the result at **100**.
-
-Conceptually:
 
 ```text
 relevance_score =
     60
     + 15 × min(number_of_matched_holding_terms, 2)
     + 10 if query_is_not_broad
-```
-
-Then:
-
-```text
 relevance_score = min(relevance_score, 100)
 ```
 
-This score is separate from the holding match score.
+**The text does not name the holding:**
+
+| Case | Relevance score |
+|---|---:|
+| Broad (sector/macro) query and `news.allow_sector_context` is `true` | 50 |
+| Broad (sector/macro) query, sector context disabled (default) | 35 |
+| Any other query | 40 |
+
+A query counts as broad when it contains "sector", "rbi", "interest rates", "usd/inr", "crude oil", "inflation" or "tariffs".
+
+The analyzer marks an article relevant only when `relevance_score >= 50` **and** `impact_score >= 20`. This score is separate from the holding match score.
 
 ### Example
 
@@ -161,21 +169,16 @@ Sentiment is deterministic and keyword based.
 
 The analyzer counts configured positive and negative signals.
 
-Possible outputs include:
+Possible outputs are Positive, Negative, Mixed and Neutral:
 
-- Positive
-- Negative
-- Mixed
-- Neutral
+| Positive signals | Negative signals | Sentiment |
+|---|---|---|
+| at least one | at least one | Mixed |
+| at least one | none | Positive |
+| none | at least one | Negative |
+| none | none | Neutral |
 
-Conceptually:
-
-```text
-positive_count = number of positive keyword matches
-negative_count = number of negative keyword matches
-```
-
-The resulting sentiment is determined from the relative presence of positive and negative signals.
+Matches are whole-word and honour negation (see "Relevance gating and explanations" below).
 
 This is not an LLM sentiment model. It is intentionally deterministic so that the Portfolio News system can operate without an AI API key.
 
@@ -187,23 +190,11 @@ Sentiment is an input to interpretation and does not by itself determine the por
 
 The analyzer maps articles into deterministic categories using keyword/rule groups.
 
-Typical categories include:
+The categories (`NewsCategory`) are:
 
-- Earnings / financial results
-- Regulatory
-- Management
-- M&A
-- Litigation
-- Orders/contracts
-- Fund raising
-- Dividends
-- Buybacks
-- Corporate actions
-- Ratings
-- Insolvency/default
-- Other
+Earnings, Regulatory, Legal, Management, M&A, Product, Contract, Order, Corporate Governance, Promoter, Capital Allocation, Analyst, Industry, Macro and Other.
 
-The category is selected from the strongest matching rule group.
+The category with the most keyword hits wins; with no hits the category is Other.
 
 Category selection is separate from the numerical impact score.
 
@@ -219,7 +210,7 @@ The current deterministic model uses:
 - Critical signals: **+38 each**, maximum 2 counted
 - High-impact signals: **+22 each**, maximum 3 counted
 - Medium-impact signals: **+8 each**, maximum 4 counted
-- Source-tier contribution: **+8 / +4 / +0**, depending on source quality
+- Source-tier contribution: **+8** for tier 1, **+4** for tier 2, **+0** otherwise
 - Final score capped at **100**
 
 Conceptually:
@@ -267,7 +258,7 @@ The numerical impact score is converted into a categorical impact level.
 | 21–40 | LOW |
 | 0–20 | VERY LOW |
 
-This mapping is deterministic.
+This mapping is deterministic. The thresholds come from `news.impact_thresholds` in `pwms_config.json` (`critical` 81, `high` 61, `moderate` 41, `low` 21).
 
 ### Example
 
@@ -318,8 +309,8 @@ Current deductions include:
 | Condition | Adjustment |
 |---|---:|
 | Missing article description | -0.12 |
-| Missing source / Google News-type source | -0.08 |
-| Broad query without direct holding match | -0.08 |
+| Missing source, or source reported as "Google News" | -0.08 |
+| Broad query and the text does not name the holding | -0.08 |
 
 The final confidence is bounded:
 
@@ -342,19 +333,12 @@ Confidence is later used directly in portfolio alert scoring.
 
 The analyzer assigns a deterministic time horizon based on the event type/signals.
 
-The purpose is to distinguish between events that are:
+The values are Short term, Medium term, Long term and Unspecified. They are checked in this order:
 
-- Immediate
-- Short term
-- Medium term
-- Long term
-- Unclear / not determinable
-
-Examples of interpretation include:
-
-- Regulatory or major corporate events → potentially immediate/short-term.
-- Earnings-related events → short/medium-term relevance.
-- Strategic acquisitions or structural changes → potentially medium/long-term.
+1. Short-horizon keywords in the text → **Short term**.
+2. Category Earnings, Regulatory, Legal, M&A or Management → **Medium term**.
+3. Long-horizon keywords → **Long term**.
+4. Otherwise → **Unspecified**.
 
 Time horizon is descriptive and does not replace the numerical alert score.
 
@@ -410,13 +394,15 @@ The portfolio weight therefore converts generic news importance into portfolio-s
 
 The alert score applies a source-quality multiplier.
 
-Conceptually:
+The weights come from `news.source_quality_weights`:
 
-```text
-alert_score ∝ source_quality_weight
-```
+| Source tier | Weight |
+|---|---:|
+| Tier 1 (`news.tier_1_publishers`, for example Reuters, Bloomberg, Moneycontrol, NSE, BSE, SEBI, RBI) | 1.0 |
+| Tier 2 (`news.tier_2_publishers`, for example The Hindu BusinessLine, Business Today, Financial Express) | 0.75 |
+| Tier 3 (everything else) | 0.5 |
 
-Higher-quality sources receive a stronger contribution than weaker/broader sources.
+When no source quality is supplied, the multiplier is a neutral 1.0.
 
 This prevents a low-quality or weakly attributed article from automatically receiving the same portfolio importance as a high-quality source.
 
@@ -428,7 +414,7 @@ The source-quality system is intentionally deterministic and does not require an
 
 News becomes less urgent as it ages.
 
-The current recency calculation is:
+The current recency calculation (`news.recency`: `fresh_days` 1, `floor_days` 7, `floor_weight` 0.5) is:
 
 ### Article <= 1 day old
 
@@ -502,9 +488,7 @@ The Portfolio News monitor uses:
 NEWS_MONITOR_MIN_RELEVANCE_SCORE = 30
 ```
 
-Articles below the configured relevance threshold are not treated as meaningful portfolio news.
-
-The pipeline also contains a consistency check that can mark an alert as non-relevant when its final alert score falls below the configured minimum while it was otherwise marked relevant.
+An analysis whose relevance score is below this value is marked non-relevant before the alert is created. The analyzer's own rule (relevance ≥ 50 and impact ≥ 20, section 4) is stricter, so with the defaults this environment variable only matters if you raise it above 50.
 
 ---
 
@@ -516,7 +500,7 @@ The default minimum alert score is:
 NEWS_MONITOR_MIN_ALERT_SCORE = 2.0
 ```
 
-An alert with a score below this threshold is not considered sufficiently important for the normal portfolio alert path.
+An alert with a score below this threshold is kept in the database (for idempotency and audit) but marked non-relevant, so it is hidden from the user-facing feed and cannot trigger a push.
 
 This prevents very small portfolio exposures combined with weak/old/low-confidence news from flooding the Portfolio News feed.
 
@@ -524,16 +508,16 @@ This prevents very small portfolio exposures combined with weak/old/low-confiden
 
 # 18. Notification Tier
 
-Notification priority is determined primarily from impact severity.
+The notification tier is derived from the impact level:
 
-The system distinguishes between:
+| Impact level | Notification tier | Behaviour |
+|---|---|---|
+| CRITICAL | Critical | Immediate Web Push |
+| HIGH | High | Immediate Web Push |
+| MODERATE | Moderate | Daily digest, no immediate push |
+| LOW, VERY LOW | Low | Stored in the feed/history, no notification |
 
-- Informational news
-- Normal portfolio news
-- Higher-priority alerts
-- Critical alerts
-
-Immediate Web Push notifications are restricted to **HIGH** and **CRITICAL** alerts, subject to the notification/cooldown rules.
+Immediate Web Push is sent only for relevant **HIGH** and **CRITICAL** alerts that have not been delivered yet, subject to the retry window below. The alert score is a ranking signal; it does not remove a relevant Moderate alert from the digest.
 
 This separation is intentional:
 
@@ -545,19 +529,13 @@ The Portfolio News page can contain more information than the immediate notifica
 
 # 19. Notification Cooldown
 
-To prevent repeated notifications for the same event, the system uses:
+Each alert is pushed at most once (`notification_sent`). The setting
 
 ```text
 NEWS_NOTIFICATION_COOLDOWN = 86400 seconds
 ```
 
-which is:
-
-```text
-24 hours
-```
-
-The cooldown is particularly important when multiple publishers report the same event or when a corporate filing and a news article refer to the same underlying event.
+(24 hours) is the window in which an alert whose push has not been delivered yet is retried on later runs. An alert older than this is no longer pushed; it stays in the feed. The same window applies to filing alerts. Duplicate pushes for one event are avoided by event clustering (section 20), which attaches new sources to the existing alert instead of creating a new one.
 
 ---
 
@@ -583,6 +561,8 @@ The event-cluster window is configurable and currently defaults to:
 ```text
 NEWS_EVENT_CLUSTER_WINDOW = 3
 ```
+
+that is, candidates published within 3 days either side of the article are compared. Fuzzy and event-family matches also need at least two meaningful shared headline tokens.
 
 The purpose is to avoid showing:
 
@@ -662,10 +642,14 @@ The classifier assigns a base event score according to the filing type.
 | STOCK_SPLIT | 45 |
 | DIVIDEND | 45 |
 | SIGNIFICANT_PROMOTER_PLEDGE | 66 |
-| PROMOTER_PLEDGE_RELEASE | 48 |
+| PROMOTER_PLEDGE_RELEASE | 58 |
 | PROMOTER_PLEDGE | 50 |
 | CHANGE_IN_SHAREHOLDING | 48 |
 | PROMOTER_TRANSACTION | 50 |
+| PREFERENTIAL_ALLOTMENT | 50 |
+| EMPLOYEE_STOCK_OPTION_ALLOTMENT | 45 |
+| CAPITAL_ALLOTMENT | 42 |
+| WARRANT_ALLOTMENT | 48 |
 | MATERIAL_ORDER | 66 |
 | ORDER | 48 |
 | MATERIAL_CONTRACT | 65 |
@@ -674,9 +658,28 @@ The classifier assigns a base event score according to the filing type.
 | LITIGATION | 45 |
 | FINANCIAL_RESULTS | 48 |
 | BOARD_MEETING | 45 |
+| BOARD_MEETING_OUTCOME | 46 |
+| CREDIT_RATING | 42 |
+| RELATED_PARTY_TRANSACTION | 42 |
+| REGULATION_30_DISCLOSURE | 36 |
 | INVESTOR_PRESENTATION | 35 |
 | EARNINGS_CALL | 35 |
+| SHAREHOLDING_PATTERN | 34 |
+| PRESS_RELEASE | 32 |
+| REGULATION_32_DEVIATION | 28 |
+| TRADING_WINDOW | 22 |
+| GENERAL_UPDATE | 22 |
 | ROUTINE_CORPORATE_ANNOUNCEMENT | 22 |
+
+A filing that matches no rule is classified as `OTHER` with severity INFO.
+
+Special cases:
+
+- **ESOP allotments** score at least 45, or 53 when the text mentions material, significant, substantial or dilutive allotment.
+- **Regulation 32** statements score 28. They score 45 when the text describes a material deviation or misuse of proceeds, and 55 when it mentions fraud, default, regulatory action or a qualified opinion. An explicitly routine statement stays at 28.
+- When a more specific rule fires with a generic one, the generic one is dropped: `PROMOTER_PLEDGE_RELEASE` removes `PROMOTER_PLEDGE`, and `SHAREHOLDING_PATTERN` removes `CHANGE_IN_SHAREHOLDING`.
+- The highest-scoring rule determines the event type.
+- A match is ignored when it is preceded by "risk of", "potential", "possible", "may be", "could be", "no evidence of", "denies" or "denied".
 
 ---
 
@@ -686,7 +689,7 @@ Two additional contextual bonuses can apply.
 
 ## Subject bonus
 
-If the relevant event pattern is found in the filing subject:
+If the rule's pattern is also found in the filing subject:
 
 ```text
 +8
@@ -694,7 +697,7 @@ If the relevant event pattern is found in the filing subject:
 
 ## Filing type bonus
 
-If relevant event words are also found in the filing type:
+If a word longer than three letters from the event name (for example "dividend" for `DIVIDEND`) appears in the filing type:
 
 ```text
 +4
@@ -721,8 +724,10 @@ The filing classifier also detects combinations that are more significant togeth
 ## Profit pressure + guidance cut
 
 ```text
-+12
++33
 ```
+
+Enough on its own to push most events over the CRITICAL threshold.
 
 ## Investigation + management exit
 
@@ -732,7 +737,7 @@ The filing classifier also detects combinations that are more significant togeth
 
 ## Multiple adverse rule hits
 
-When at least two adverse filing rules are triggered:
+When at least two adverse filing rules are triggered (FRAUD, INSOLVENCY, BANKRUPTCY, DEFAULT, REGULATORY_BAN, MAJOR_REGULATORY_ACTION, AUDITOR_QUALIFICATION, CEO_RESIGNATION, CFO_RESIGNATION, MAJOR_INVESTIGATION, RATING_DOWNGRADE, PROMOTER_PLEDGE, SIGNIFICANT_PROMOTER_PLEDGE):
 
 ```text
 +10
@@ -788,13 +793,15 @@ The filing then goes through:
 
 # 28. Filing Materiality
 
-Corporate filing materiality is mapped from the filing severity/score into:
+Corporate filing materiality is mapped from the filing severity:
 
-- Critical
-- High
-- Moderate
-- Low
-- Trivial
+| Filing severity | Materiality | Impact level |
+|---|---|---|
+| CRITICAL | Critical | critical |
+| HIGH | High | high |
+| MEDIUM | Moderate | moderate |
+| LOW | Low | low |
+| INFO | Trivial | very low |
 
 The purpose is to expose the material significance of the corporate event in the same language used by the general Portfolio News system.
 
@@ -821,12 +828,14 @@ This makes a corporate announcement portfolio-aware rather than simply displayin
 
 # 30. Market Session Context
 
-Corporate filing processing also determines the market session context:
+Corporate filing processing also determines the market session context from the publication time, using `market.open` (09:15) and `market.close` (15:30) in `market.timezone` (Asia/Kolkata):
 
 - Pre-market
 - Market-hours
 - Post-market
 - Weekend
+
+Exchange holidays are not detected.
 
 This context is included in the filing explanation/reasoning.
 
@@ -840,17 +849,19 @@ The news agent can identify unusually high news activity for a holding.
 
 The current deterministic conditions are:
 
+The settings come from `news.unusual_activity` (`recent_hours` 24, `baseline_days` 30, `minimum_recent_count` 5, `baseline_multiplier` 2.5).
+
 ### Recent activity requirement
 
 At least:
 
 ```text
-5 recent matches
+5 matches in the last 24 hours
 ```
 
 ### Baseline comparison
 
-Recent activity must exceed:
+The baseline is the number of matches in the previous 30 days (excluding the last 24 hours) divided by 29 days. Recent activity must be at least:
 
 ```text
 2.5 × baseline daily average
@@ -859,9 +870,8 @@ Recent activity must exceed:
 Conceptually:
 
 ```text
-unusual_activity =
-    recent_match_count >= 5
-    AND recent_activity > 2.5 × baseline_daily_average
+threshold = max(5, 2.5 × baseline_daily_average)
+unusual_activity = recent_match_count >= threshold
 ```
 
 This is informational rather than an independent financial recommendation.
@@ -1047,15 +1057,18 @@ NEWS_EVENT_CLUSTER_WINDOW = 3
 NEWS_NOTIFICATION_COOLDOWN = 86400
 ```
 
-Corporate filing ingestion is feature controlled:
+Corporate filing ingestion in the scheduler is feature controlled. Defaults in the code when the variables are unset:
 
 ```text
-NEWS_CORPORATE_FILINGS_ENABLED = False
+NEWS_CORPORATE_FILINGS_ENABLED = True
+FILING_INTELLIGENCE_ENABLED = true   (backend/.env.example sets False)
 NEWS_NSE_FILINGS_ENABLED = True
 NEWS_BSE_FILINGS_ENABLED = True
 ```
 
-Corporate filing ingestion therefore remains disabled unless the required feature/feed configuration is explicitly enabled.
+So scheduled NSE ingestion runs by default. BSE runs only when `EXCHANGE_FILING_FEED_URL_BSE` is also set. Set `NEWS_CORPORATE_FILINGS_ENABLED=False` or `FILING_INTELLIGENCE_ENABLED=False` to turn scheduled filing ingestion off.
+
+Other news settings: `NEWS_MONITOR_LOOKBACK_DAYS` (3), `NEWS_MONITOR_MAX_ARTICLES_PER_HOLDING` (15), `NEWS_MONITOR_MAX_BATCH_ARTICLES` (50), `NEWS_MONITOR_ANALYSIS_DELAY_SECONDS` (0) and `NEWS_MONITOR_INTERVAL` (180 seconds between scheduled runs).
 
 ---
 
@@ -1190,8 +1203,8 @@ These checks are heuristic: alternate URLs, syndicated articles, and genuinely s
 Run the focused and full backend regression checks from `backend/`:
 
 ```bash
-python -m pytest portfolio_news -q
-python -m pytest -q
+python manage.py test portfolio_news filing_intelligence
+python manage.py test
 ```
 
-The local full-suite result reported for the merged change was `163 passed, 10 subtests passed`; live feeds and deployment configuration require separate verification.
+The repository has no pytest configuration, so use Django's test runner. Passing tests do not prove that live feeds or deployment configuration work; verify those separately.

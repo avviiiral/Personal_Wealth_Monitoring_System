@@ -67,6 +67,8 @@ GEMINI_API_KEY
 GOOGLE_API_KEY
 SECRET_KEY
 POSTGRES_PASSWORD
+WEB_PUSH_VAPID_PRIVATE_KEY
+authorised exchange-feed URLs or tokens (EXCHANGE_FILING_FEED_URL_NSE / _BSE)
 database credentials
 access tokens
 session credentials
@@ -84,7 +86,7 @@ Simply deleting a secret from the latest commit does not guarantee that it has d
 
 ## Third-Party Services
 
-PWMS can communicate with external services including market-data, mutual-fund, news, and AI services.
+PWMS can communicate with external services including market-data (Yahoo Finance, NSE, BSE, NSE Indices), mutual-fund (AMFI, Tigzig, CharlieAlpha), PMS (APMI), news (Google News RSS), browser push and AI (Google Gemini) services. The README's "Security considerations" section lists what data is sent to each.
 
 Security reports involving these integrations should identify:
 

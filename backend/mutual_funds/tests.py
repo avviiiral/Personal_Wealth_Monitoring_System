@@ -468,6 +468,54 @@ class AMFINavImportBatchingTests(TestCase):
 
 
 
+
+class AMFIMasterAmcImportTests(TestCase):
+    """Regression tests for the non-null AMC field on the shared AMFI master."""
+
+    def _record(self, scheme_code, scheme_name):
+        return {
+            "scheme_code": scheme_code,
+            "scheme_name": scheme_name,
+            "isin_growth": "INF846K01WO1",
+            "isin_dividend": "",
+            "date": date(2026, 11, 30),
+            "nav": Decimal("123.4567"),
+        }
+
+    def test_master_import_resolves_axis_amc_from_scheme_name(self):
+        AMFIService._import_master_records([
+            self._record(
+                "135762",
+                "Axis Children's Fund;Direct Plan;Growth Option",
+            )
+        ])
+
+        scheme = AMFIMasterScheme.objects.get(scheme_code="135762")
+        self.assertEqual(scheme.amc_name, "Axis Mutual Fund")
+
+    def test_master_import_uses_empty_string_for_unresolved_amc(self):
+        AMFIService._import_master_records([
+            self._record("999001", "Unmapped Scheme Name")
+        ])
+
+        scheme = AMFIMasterScheme.objects.get(scheme_code="999001")
+        self.assertEqual(scheme.amc_name, "")
+
+    def test_master_import_preserves_existing_amc_when_unresolved(self):
+        AMFIMasterScheme.objects.create(
+            scheme_code="999002",
+            scheme_name="Previously Known Scheme",
+            amc_name="Existing Mutual Fund",
+        )
+
+        AMFIService._import_master_records([
+            self._record("999002", "Unmapped Replacement Scheme Name")
+        ])
+
+        scheme = AMFIMasterScheme.objects.get(scheme_code="999002")
+        self.assertEqual(scheme.amc_name, "Existing Mutual Fund")
+
+
 class AMFIHistoricalMasterImportTests(TestCase):
     """Regression coverage for the live AMFI historical report contract."""
 

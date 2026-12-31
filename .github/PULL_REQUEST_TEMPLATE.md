@@ -30,9 +30,13 @@
 - [ ] Mutual Funds
 - [ ] SIP
 - [ ] Watchlist
+- [ ] MF Intelligence
+- [ ] MIS Report / Liquid Position
+- [ ] Corporate Actions
 - [ ] Reports / Downloads
 - [ ] AI
-- [ ] Portfolio News
+- [ ] Portfolio News / Exchange Filings
+- [ ] Background schedulers / management commands
 - [ ] Documentation
 - [ ] Tests
 - [ ] Configuration
@@ -64,6 +68,8 @@
 ### Backend
 
 ```bash
+python manage.py check
+python manage.py makemigrations --check --dry-run
 python manage.py test
 ```
 
@@ -76,7 +82,7 @@ Result:
 ### Frontend
 
 ```bash
-npm test
+npm test -- --watch=false
 npm run build
 ```
 
@@ -122,6 +128,7 @@ Result:
 - [ ] No documentation changes required.
 - [ ] README updated.
 - [ ] SETUP updated.
+- [ ] commands.md updated (new or changed commands).
 - [ ] Other documentation updated.
 
 ## Regression Check

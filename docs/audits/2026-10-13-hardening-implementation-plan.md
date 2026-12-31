@@ -2,6 +2,8 @@
 Base: `main` at `8a07a59dea84996c25fff5b1dab3e483fcb58398`
 Work branch: `audit/pwms-reliability-hardening-20261013`
 
+> **Status:** historical implementation plan for the `audit/pwms-reliability-hardening-20261013` work. The current CI, security defaults and operational checks are described in the [README](../../README.md), [SECURITY_HARDENING.md](../../SECURITY_HARDENING.md) and [docs/operations/pwms-production-readiness.md](../operations/pwms-production-readiness.md).
+
 ## Non-negotiable constraint
 
 Existing financial calculation logic is correct. Preserve it. Do not change formulas, matching order, cash-flow conventions, date semantics, tax classifications, price selection precedence, or aggregation behavior. The objective is to improve assurance and operational reliability around the existing implementation.

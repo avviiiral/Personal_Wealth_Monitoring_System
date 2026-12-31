@@ -55,8 +55,8 @@ The interval is intentionally independent of the backend monitoring interval.
 
 For example:
 
-- Backend news monitoring can run every 30 minutes.
-- Frontend can check every 10 seconds.
+- Backend news monitoring runs every `NEWS_MONITOR_INTERVAL` seconds (180 by default) inside the Django process.
+- Frontend checks every 10 seconds.
 
 The frontend therefore detects a newly completed backend analysis shortly after the backend saves it, without forcing the backend news agent to run more frequently.
 
@@ -66,10 +66,12 @@ The frontend does **not** download the entire historical news database on every 
 
 The live poll requests only a recent window:
 
-- News view: up to 25 recent matched articles.
-- Alerts view: up to 25 recent analyzed alerts.
+- News view: up to 25 recent matched articles (`GET /api/ai/news/raw/?limit=25`).
+- Alerts view: up to 25 recent analyzed alerts (`GET /api/ai/news/?limit=25`).
 
-The normal initial page loads remain unchanged.
+The normal initial page loads remain unchanged. After a merge, the News view keeps the 25 newest articles and the Alerts view keeps up to 100 alerts.
+
+A poll is skipped while the previous poll is still in flight.
 
 ## Why the recent window is used
 
@@ -115,7 +117,7 @@ Duplicates are therefore not appended.
 
 ### News view
 
-Recent raw portfolio news remains ordered by the API's publication/creation ordering.
+Recent raw portfolio news is ordered by publication time (newest first), with the higher ID as the tie-breaker.
 
 ### Alerts view
 
@@ -178,14 +180,14 @@ A failed live poll does not replace the existing visible news.
 
 The existing page remains usable and the next polling cycle tries again.
 
-Live polling errors are logged as warnings rather than shown as a full-page error because the initial page data may still be valid.
+Live polling errors are logged to the browser console as warnings (`console.warn`) rather than shown as a full-page error because the initial page data may still be valid.
 
 ## UI indication
 
-The Portfolio News header displays:
+The Portfolio News header displays a status dot with the label:
 
 ```text
-● LIVE
+Live
 ```
 
 The News view also displays:

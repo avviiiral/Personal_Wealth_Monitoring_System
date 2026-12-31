@@ -10,6 +10,7 @@ Please read:
 
 - [`README.md`](./README.md)
 - [`SETUP.md`](./SETUP.md)
+- [`commands.md`](./commands.md)
 - [`SECURITY.md`](./SECURITY.md)
 
 Before opening an issue or pull request, check whether the topic has already been discussed.
@@ -17,27 +18,31 @@ Before opening an issue or pull request, check whether the topic has already bee
 ## Repository Structure
 
 ```text
-backend/     Django + Django REST Framework backend
-frontend/    Angular frontend
-docs/        Project documentation
-README.md    Project overview and architecture
-SETUP.md     Installation and setup instructions
+backend/            Django + Django REST Framework backend (one Django app per area)
+frontend/           Angular frontend
+docs/               Feature notes, audits and operations notes
+scripts/windows/    Optional Windows Task Scheduler scripts
+.github/            CI workflows, issue and pull request templates
+README.md           Project overview and architecture
+SETUP.md            Installation and setup instructions
+commands.md         Every runnable command, brief list and detailed reference
 ```
 
 ## Development Requirements
 
 The current project uses:
 
-- Python 3.11+
-- Python 3.12 recommended
+- Python 3.11+ (the pinned pandas and numpy need it)
+- Python 3.12 recommended (used in CI)
 - Django 5.2
-- Django REST Framework
-- Node.js 20+
+- Django REST Framework 3.18
+- Node.js `^20.19`, `^22.12` or `>=24` (Angular CLI 21 requirement); Node 22 is used in CI
 - Angular 21
 - SQLite by default
-- PostgreSQL as an optional database
+- PostgreSQL as an optional database (PostgreSQL 16 in CI)
 - Yahoo Finance for supported market prices
 - AMFI for mutual-fund NAV data
+- CharlieAlpha's public API for Mutual Fund Intelligence data
 
 Always refer to the current `README.md`, `SETUP.md`, and dependency files for the exact versions used by the repository.
 
@@ -60,6 +65,8 @@ fix/mutual-fund-import
 docs/setup-update
 test/portfolio-calculations
 ```
+
+The backend/frontend CI workflow runs on every pull request, but on pushes only for `main`, `feature/**`, `fix/**`, `audit/**` and `hardening/**`. Pushes to other prefixes (for example `docs/` or `feat/`) are checked once you open a pull request.
 
 ## Backend Changes
 
@@ -131,6 +138,8 @@ Before opening a pull request, run the relevant tests.
 From `backend/`:
 
 ```bash
+python manage.py check
+python manage.py makemigrations --check --dry-run
 python manage.py test
 ```
 
@@ -138,16 +147,21 @@ For focused testing:
 
 ```bash
 python manage.py test users portfolio -v 2
+python manage.py test mf_intelligence
 ```
+
+Use Django's test runner; the repository has no pytest configuration.
 
 ### Frontend
 
 From `frontend/`:
 
 ```bash
-npm test
+npm test -- --watch=false
 npm run build
 ```
+
+These are the same checks CI runs (see `.github/workflows/backend-checks.yml`).
 
 Run the tests relevant to the changes you make.
 
@@ -227,7 +241,7 @@ If a change affects:
 - architecture
 - user-visible functionality
 
-update the appropriate documentation.
+update the appropriate documentation. When you add or change a management command, npm script or PowerShell script, update [`commands.md`](./commands.md) as well (the brief list and the detailed section).
 
 ## Commit Messages
 

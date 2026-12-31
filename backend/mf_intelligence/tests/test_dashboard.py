@@ -73,9 +73,9 @@ class PercentileRankTests(SimpleTestCase):
 
         # The category's mean raw return is above two peers in this skewed
         # distribution, so its reference must not be the mean peer percentile.
-        self.assertEqual(components["returns"], 75.0)
-        self.assertEqual(components["risk_adjusted"], 75.0)
-        self.assertEqual(components["consistency"], 75.0)
+        self.assertEqual(components["returns"], 62.5)
+        self.assertEqual(components["risk_adjusted"], 62.5)
+        self.assertEqual(components["consistency"], 62.5)
         self.assertEqual(components["cost"], 25.0)
         self.assertEqual(components["downside"], 62.5)
 

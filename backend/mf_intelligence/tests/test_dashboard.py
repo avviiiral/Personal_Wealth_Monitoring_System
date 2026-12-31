@@ -53,7 +53,7 @@ class PercentileRankTests(SimpleTestCase):
                     "sortino_ratio": 2.0,
                     "rolling_return_p25": 2.0,
                     "downside_capture": 60.0,
-                    "trailing_max_drawdown": -20.0,
+                    "trailing_max_drawdown": -50.0,
                 }},
             },
             {
@@ -77,7 +77,7 @@ class PercentileRankTests(SimpleTestCase):
         self.assertEqual(components["risk_adjusted"], 75.0)
         self.assertEqual(components["consistency"], 75.0)
         self.assertEqual(components["cost"], 25.0)
-        self.assertNotEqual(components["downside"], 50.0)
+        self.assertEqual(components["downside"], 62.5)
 
     def test_cap_bucket_rules(self):
         lookup = {"INE1": ("Large Cap", "AMFI")}

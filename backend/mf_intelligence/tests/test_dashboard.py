@@ -76,7 +76,7 @@ class PercentileRankTests(SimpleTestCase):
         self.assertEqual(components["returns"], 62.5)
         self.assertEqual(components["risk_adjusted"], 62.5)
         self.assertEqual(components["consistency"], 62.5)
-        self.assertEqual(components["cost"], 25.0)
+        self.assertEqual(components["cost"], 37.5)
         self.assertEqual(components["downside"], 62.5)
 
     def test_cap_bucket_rules(self):

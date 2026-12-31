@@ -419,7 +419,47 @@ def _average_nested(funds, path_getter, keys):
     return {key: avg(path_getter(fund, key) for fund in funds) for key in keys}
 
 
-def category_average(funds, calendar_years):
+def category_score_components(funds, horizon):
+    """Score the category's raw-metric average against the same peer universe.
+
+    Averaging peer percentile scores is mathematically pinned near 50 by the
+    rank construction. Rank the category's average raw input instead so the
+    reference can reflect a skewed peer distribution.
+    """
+    def metric(fund, field):
+        return (fund["metrics"].get(horizon) or {}).get(field)
+
+    components = {}
+    for key, _weight, source, higher in QUANT_SCORE_COMPONENTS:
+        if source == "downside_protection":
+            fields = (("downside_capture", False), ("trailing_max_drawdown", True))
+            parts = []
+            for field, is_higher_better in fields:
+                values = {fund["code"]: metric(fund, field) for fund in funds}
+                category_value = avg(values.values())
+                if category_value is not None:
+                    values["__category_average__"] = category_value
+                    parts.append(percentile_ranks(values, higher_is_better=is_higher_better).get("__category_average__"))
+            valid = [value for value in parts if value is not None]
+            components[key] = round(mean(valid), 4) if valid else None
+            continue
+
+        values = (
+            {fund["code"]: fund["ter"] for fund in funds}
+            if source == "ter"
+            else {fund["code"]: metric(fund, source) for fund in funds}
+        )
+        category_value = avg(values.values())
+        if category_value is None:
+            components[key] = None
+            continue
+        values["__category_average__"] = category_value
+        components[key] = percentile_ranks(values, higher_is_better=higher).get("__category_average__")
+
+    return components
+
+
+def category_average(funds, calendar_years, score_components=None):
     holdings = [fund["holdings"] for fund in funds if fund["holdings"]]
     average = {
         "aum": avg(fund["aum"] for fund in funds),
@@ -437,13 +477,24 @@ def category_average(funds, calendar_years):
         },
         "calmar": {horizon: avg(fund["calmar"].get(horizon) for fund in funds) for horizon in HORIZONS},
         "score": {
-            "total": avg(fund["score"]["total"] for fund in funds),
-            "components": {
+            "total": None,
+            "components": score_components or {
                 key: avg(fund["score"]["components"].get(key) for fund in funds) for key, *_ in QUANT_SCORE_COMPONENTS
             },
         },
         "holdings": None,
     }
+    weighted = [
+        (average["score"]["components"].get(key), weight)
+        for key, weight, *_ in QUANT_SCORE_COMPONENTS
+        if average["score"]["components"].get(key) is not None
+    ]
+    if len(weighted) >= QUANT_SCORE_MIN_COMPONENTS:
+        average["score"]["total"] = round(
+            sum(value * weight for value, weight in weighted) / sum(weight for _, weight in weighted),
+            4,
+        )
+
     if holdings:
         scalar_keys = (
             "total", "stocks", "top10_pct", "equity_pct", "debt_pct", "fund_unit_pct",
@@ -593,7 +644,9 @@ def build_category_dashboard(category, plan, horizon, benchmark_slug=None):
         ],
         "calendar_years": calendar_years,
         "funds": funds,
-        "category_average": category_average(funds, calendar_years),
+        "category_average": category_average(
+            funds, calendar_years, category_score_components(funds, horizon)
+        ),
         "category_median_all_plans": medians,
         "activity": stock_flows(rows_by_scheme, names),
         "cap_classification": cap_meta,

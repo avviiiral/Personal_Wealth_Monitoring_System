@@ -265,30 +265,32 @@ class Command(BaseCommand):
 
         def persist_event(event, source_name, source_reference, metadata):
             nonlocal created, updated, matched, skipped
-            # Resolve by event-date evidence only. A missing, pending, conflicting,
-            # or undated mapping leaves identity unresolved; never derive an ISIN
-            # from current holdings or a current-only security master.
+            # Resolve only an exchange event's exact symbol against a dated,
+            # verified temporal mapping. The mapping must point to an Asset with
+            # an ISIN, and that ISIN must independently have a verified interval
+            # covering the same event date. Never use Asset.isin alone as proof.
             if event.get("source_isin_required") and not event.get("source_isin") and not event.get("isin"):
-                identity = HistoricalIdentityDiscoveryService.resolve_identifier(
+                symbol_identity = HistoricalIdentityDiscoveryService.resolve_identifier(
                     identifier_type="NSE_SYMBOL",
                     value=event.get("symbol"),
                     exchange=event.get("exchange") or "NSE",
                     event_date=event.get("ex_date"),
                 )
-                if identity.get("status") == "MATCHED":
-                    historical_isin = HistoricalIdentityDiscoveryService.resolve_identifier(
-                        identifier_type="ISIN",
-                        value=identity["asset"].isin,
+                identity_status = symbol_identity.get("status", "UNRESOLVED")
+                if identity_status == "MATCHED":
+                    symbol_asset = symbol_identity["asset"]
+                    isin_value = str(symbol_asset.isin or "").strip().upper()
+                    isin_identity = HistoricalIdentityDiscoveryService.resolve_identifier(
+                        identifier_type="ISIN", value=isin_value,
                         exchange=event.get("exchange") or "NSE",
                         event_date=event.get("ex_date"),
-                    ) if identity["asset"].isin else {"status": "UNRESOLVED"}
-                    if historical_isin.get("status") == "MATCHED" and historical_isin.get("asset").pk == identity["asset"].pk:
-                        event["historical_isin"] = historical_isin["mapping"].identifier_value
-                        event["historical_identity_status"] = "MATCHED"
+                    ) if isin_value else {"status": "UNRESOLVED"}
+                    if isin_identity.get("status") == "MATCHED" and isin_identity["asset"].pk == symbol_asset.pk:
+                        event["historical_isin"] = isin_identity["mapping"].identifier_value
+                        identity_status = "MATCHED"
                     else:
-                        event["historical_identity_status"] = historical_isin.get("status", "UNRESOLVED")
-                else:
-                    event["historical_identity_status"] = identity.get("status", "UNRESOLVED")
+                        identity_status = isin_identity.get("status", "UNRESOLVED")
+                event["historical_identity_status"] = identity_status
             audit = build_event_audit(event, source_name, source_reference, metadata)
             audit_events.append(audit)
             if (metadata or {}).get("skip_persist"):

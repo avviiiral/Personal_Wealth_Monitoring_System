@@ -488,7 +488,7 @@ flowchart TD
     MF --> RB["PortfolioPositionEngine rebuild and MF holdings"]
     TX --> RB
     RB --> UP["TransactionUpload status and counts"]
-    UP --> AFTER["After commit: NAV refresh for touched schemes, quant enrichment, background NSE corporate-action scan"]
+    UP --> AFTER["After commit: NAV refresh for touched schemes, quant enrichment, background multi-provider corporate-action scan"]
 ```
 
 - The duplicate key is a SHA-256 hash of family name, asset class, sub class, asset name, underlying, advisors, ISIN, date, type, quantity, price and amount. A database constraint enforces uniqueness of (`family`, `source`, `source_key`). Duplicates the user selects to import receive distinct keys.
@@ -982,7 +982,7 @@ Schedulers start from `AppConfig.ready()`. `config/scheduler_guard.py` starts th
 | `MutualFundUnderlyingScheduler` | At start, then daily at 06:00 IST | Official MF portfolio disclosures | runserver, WSGI/ASGI |
 | `PortfolioNewsScheduler` | 10 seconds after start, then every `NEWS_MONITOR_INTERVAL` (180 seconds by default) | News monitor, then exchange filing ingestion | runserver, WSGI/ASGI |
 | Watch List refresh (`watchlist/apps.py`) | At start (benchmark history), then daily at 06:00 IST | Benchmark master and Watch List universe | runserver only (`RUN_MAIN=true`) |
-| Corporate-action daily scan (`corporate_actions/automation.py`) | Daily at `daily_run_time` (06:00), with catch-up if started later | `monitor_corporate_actions --source nse` | runserver only (also under `--noreload`) |
+| Corporate-action daily scan (`corporate_actions/automation.py`) | Daily at `daily_run_time` (06:00), with catch-up if started later | `monitor_corporate_actions --source all` | runserver only (also under `--noreload`) |
 | `MFIntelligenceScheduler` | Daily at `mf_intelligence.auto_sync_time` (05:30) | MF Intelligence sync for `auto_sync_plans` and `auto_sync_categories` | runserver, WSGI/ASGI, only when `mf_intelligence.auto_sync_enabled` is `true` (default `false`) |
 
 Under `runserver --noreload` the autoreloader variable `RUN_MAIN` is not set, so only the corporate-action scan starts.

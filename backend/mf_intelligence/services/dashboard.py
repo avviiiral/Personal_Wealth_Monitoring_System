@@ -789,7 +789,16 @@ def build_scheme_detail(scheme, benchmark_slug=None):
 
     history = []
     for snapshot in reversed(snapshots):
-        summary = summarise_holdings(snapshot, rows_by_snapshot.get(snapshot.pk, []), cap_lookup, cap_meta["method"])
+        summary = summarise_holdings(
+            snapshot,
+            rows_by_snapshot.get(snapshot.pk, []),
+            cap_lookup,
+            cap_meta["method"],
+        )
+
+        if summary is None:
+            continue
+
         history.append({
             "as_of": snapshot.as_of,
             "total": summary["total"],
@@ -801,7 +810,6 @@ def build_scheme_detail(scheme, benchmark_slug=None):
             "cap": summary["cap"],
             "style": summary["style"],
         })
-
     unique = []
     peers_count = 0
     if category is not None and latest is not None:

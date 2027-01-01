@@ -353,7 +353,6 @@ class Command(BaseCommand):
                     matched += sum(len(audit["exposures"][key]) for key in ("direct_equity", "mutual_fund", "pms"))
                 else:
                     # Identity candidates are informational, not verified exposures.
-                    identity_candidate_matches += audit.get("identity_candidate_count", 0)
                 created += 1
                 return
 
@@ -498,6 +497,7 @@ class Command(BaseCommand):
                            "filing_subject": filing.subject, "filing_type": filing.filing_type,
                            "event_dates_verified": True})
 
+        identity_candidate_matches = sum(item.get("identity_candidate_count", 0) for item in audit_events)
         scanned = len(nse_records) + len(source_records) + len(yahoo_records) + len(filings)
         mark_duplicate_events(audit_events)
         if options.get("report_json"):

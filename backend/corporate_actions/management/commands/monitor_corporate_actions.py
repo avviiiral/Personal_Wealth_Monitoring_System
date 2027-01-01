@@ -15,6 +15,8 @@ from config.pwms_config import section
 from corporate_actions.models import CorporateAction, CorporateActionStatus, CorporateActionType
 from corporate_actions.services import reconcile_action_for_all_users
 from corporate_actions.audit import build_event_audit, mark_duplicate_events
+from corporate_actions.audit import extract_dividend_amount, extract_entitlement_ratio
+from corporate_actions.reconciliation import match_yahoo_event_to_nse
 from corporate_actions.providers.exchange import ConfiguredCorporateActionsProvider
 from corporate_actions.providers.nse import NseCorporateActionsProvider, normalize_nse_symbol
 from corporate_actions.providers.yahoo_finance import YahooFinanceCorporateActionsProvider, normalize_yahoo_symbol
@@ -264,6 +266,9 @@ class Command(BaseCommand):
             nonlocal created, updated, matched, skipped
             audit = build_event_audit(event, source_name, source_reference, metadata)
             audit_events.append(audit)
+            if (metadata or {}).get("skip_persist"):
+                skipped += 1
+                return
             source_isin = str(event.get("source_isin") or event.get("isin") or "").strip().upper()
             ex_date = event.get("ex_date")
             non_identity_review_reasons = [
@@ -406,13 +411,33 @@ class Command(BaseCommand):
                  "event_status": record.get("status"), "event_dates_verified": True},
             )
         for record in yahoo_records:
+            cross_check = match_yahoo_event_to_nse(
+                record,
+                nse_records,
+                classify_action=classify_exchange_action,
+                extract_ratio=extract_entitlement_ratio,
+                extract_dividend=extract_dividend_amount,
+            )
+            matching_nse = cross_check.get("matched_record")
             event = {
                 **record,
+                "company_name": (
+                    record.get("company_name")
+                    or (matching_nse or {}).get("company_name")
+                    or ""
+                ),
                 "source_isin": "",
                 "isin": "",
                 "source_isin_required": True,
                 "resolved_isin": "",
             }
+            cross_check_metadata = {
+                key: value for key, value in cross_check.items()
+                if key != "matched_record"
+            }
+            if matching_nse:
+                cross_check_metadata["nse_source_url"] = matching_nse.get("source_url", "")
+                cross_check_metadata["nse_purpose"] = matching_nse.get("purpose", "")
             persist_event(
                 event,
                 "YAHOO_FINANCE",
@@ -425,6 +450,11 @@ class Command(BaseCommand):
                     "source_isin_available": False,
                     "identity_match_required": True,
                     "data_quality": "SUPPLEMENTARY_UNVERIFIED_EXCHANGE_SOURCE",
+                    "nse_cross_check": cross_check_metadata,
+                    # A corroborated NSE event is already processed above. Keep
+                    # the Yahoo audit row, but do not create/update a duplicate
+                    # CorporateAction from the supplementary source.
+                    "skip_persist": bool(matching_nse),
                 },
             )
 

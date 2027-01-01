@@ -30,6 +30,7 @@ def _yahoo_ratio_factor(event):
 
 def _nse_ratio_factor(record, action_type, extract_ratio):
     old_units, new_units = extract_ratio(record.get("purpose", ""), action_type)
+    old_units, new_units = _decimal(old_units), _decimal(new_units)
     if old_units is None or new_units is None or old_units <= 0 or new_units <= 0:
         return None
     if action_type == "BONUS":
@@ -73,7 +74,7 @@ def match_yahoo_event_to_nse(
             yahoo_type = next(iter(possible_types))
     typed = [row for row in candidates if classify_action(row.get("purpose")) == yahoo_type]
     if not yahoo_type or not typed:
-        return {"status": "NSE_CONFLICT", "reason": "Same symbol and ex-date exist, but action type does not agree.", "matched_record": candidates[0] if len(candidates) == 1 else None, "nse_candidate_found": True}
+        return {"status": "NSE_CONFLICT", "reason": "Same symbol and ex-date exist, but action type does not agree.", "matched_record": None, "nse_candidate_found": True}
 
     verified = []
     partial = []
@@ -121,4 +122,4 @@ def match_yahoo_event_to_nse(
         }
     if len(partial) > 1:
         return {"status": "AMBIGUOUS", "reason": "Multiple NSE records match the available event fields.", "matched_record": None, "nse_candidate_found": True}
-    return {"status": "NSE_CONFLICT", "reason": "NSE event terms do not agree with Yahoo.", "matched_record": typed[0] if len(typed) == 1 else None, "nse_candidate_found": True}
+    return {"status": "NSE_CONFLICT", "reason": "NSE event terms do not agree with Yahoo.", "matched_record": None, "nse_candidate_found": True}

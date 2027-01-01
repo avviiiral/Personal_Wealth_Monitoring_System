@@ -166,6 +166,8 @@ class CorporateActionServiceTests(TestCase):
         self.assertEqual(reconciliation.status, CorporateActionReconciliationStatus.PENDING_USER_APPROVAL)
         self.assertEqual(reconciliation.identity_match_method, "SYMBOL")
         self.assertEqual(reconciliation.candidate_asset_ids, [asset.id])
+        self.assertEqual(reconciliation.proposal_fingerprint, "")
+        self.assertIsNone(reconciliation.last_reconciled_at)
         self.assertTrue(CorporateActionNotification.objects.filter(
             action=action, owner=self.user
         ).exists())

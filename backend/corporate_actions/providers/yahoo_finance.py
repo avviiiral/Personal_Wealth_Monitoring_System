@@ -146,40 +146,51 @@ class YahooFinanceCorporateActionsProvider:
             errors.append(f"historical splits: {exc}")
             logger.warning("Yahoo historical splits failed for %s: %s", yahoo_symbol, exc)
 
-        # Announced events may contain richer descriptions and upcoming ex-dates.
-        try:
-            announced = ticker.get_corporate_actions()
-            if announced is not None and not announced.empty:
-                for index, row in announced.iterrows():
-                    event_date = _as_date(index)
-                    if not self._in_range(event_date, since, until):
-                        continue
-                    values = {str(key).strip().lower().replace(" ", "_"): value for key, value in row.items()}
-                    type_value = values.get("type", "")
-                    description = values.get("description", "")
-                    ratio = _ratio(values.get("ratio"))
-                    action_type = _action_type(type_value, description, ratio)
-                    if action_type is None:
-                        continue
-                    amount = _decimal(values.get("amount"))
-                    if action_type == CorporateActionType.CASH_DIVIDEND and (amount is None or amount <= 0):
-                        continue
-                    if action_type in {CorporateActionType.STOCK_SPLIT, CorporateActionType.REVERSE_SPLIT, CorporateActionType.BONUS} and (
-                        ratio is None or ratio <= 0
-                    ):
-                        # Do not import an unquantified ratio event into a model
-                        # that requires old_units/new_units for ratio actions.
-                        continue
-                    event = self._event(
-                        yahoo_symbol, event_date, action_type, amount=amount,
-                        ratio=ratio, description=str(description or type_value),
-                        origin="announced_corporate_actions",
-                    )
-                    # Prefer announced data when it overlaps historical actions.
-                    events[(event_date, action_type)] = event
-        except Exception as exc:
-            errors.append(f"announced actions: {exc}")
-            logger.warning("Yahoo announced corporate actions failed for %s: %s", yahoo_symbol, exc)
+        # Newer yfinance releases may expose an announced-actions endpoint.
+        # The project's pinned 1.5.2 release does not; in that case retain the
+        # historical dividend/split results without treating the missing optional
+        # capability as a per-symbol provider failure.
+        announced_actions = getattr(ticker, "get_corporate_actions", None)
+        if callable(announced_actions):
+            try:
+                announced = announced_actions()
+                if announced is not None and not announced.empty:
+                    for index, row in announced.iterrows():
+                        event_date = _as_date(index)
+                        if not self._in_range(event_date, since, until):
+                            continue
+                        values = {str(key).strip().lower().replace(" ", "_"): value for key, value in row.items()}
+                        type_value = values.get("type", "")
+                        description = values.get("description", "")
+                        ratio = _ratio(values.get("ratio"))
+                        action_type = _action_type(type_value, description, ratio)
+                        if action_type is None:
+                            continue
+                        amount = _decimal(values.get("amount"))
+                        if action_type == CorporateActionType.CASH_DIVIDEND and (amount is None or amount <= 0):
+                            continue
+                        if action_type in {CorporateActionType.STOCK_SPLIT, CorporateActionType.REVERSE_SPLIT, CorporateActionType.BONUS} and (
+                            ratio is None or ratio <= 0
+                        ):
+                            # Do not import an unquantified ratio event into a model
+                            # that requires old_units/new_units for ratio actions.
+                            continue
+                        event = self._event(
+                            yahoo_symbol, event_date, action_type, amount=amount,
+                            ratio=ratio, description=str(description or type_value),
+                            origin="announced_corporate_actions",
+                        )
+                        # Prefer announced data when it overlaps historical actions.
+                        events[(event_date, action_type)] = event
+            except Exception as exc:
+                errors.append(f"announced actions: {exc}")
+                logger.warning("Yahoo announced corporate actions failed for %s: %s", yahoo_symbol, exc)
+        else:
+            logger.debug(
+                "Installed yfinance does not expose get_corporate_actions for %s; "
+                "using historical dividend/split endpoints only.",
+                yahoo_symbol,
+            )
 
         if errors and not events:
             raise RuntimeError(

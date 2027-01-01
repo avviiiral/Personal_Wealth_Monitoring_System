@@ -124,6 +124,52 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(len(exposures["pms"]), 1)
         self.assertEqual(inspect_isin_exposures("INE999Z99999")[0]["direct_equity"], [])
 
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.YahooFinanceCorporateActionsProvider.fetch_symbol")
+    def test_yahoo_dry_run_requires_identity_review_and_does_not_mutate_database(self, fetch_symbol):
+        asset = Asset.objects.create(
+            owner=self.user, name="Audit Direct Equity", category=AssetCategory.STOCK,
+            symbol="AUDIT", isin=self.isin,
+        )
+        Holding.objects.create(owner=self.user, asset=asset, quantity=Decimal("10"))
+        fetch_symbol.return_value = [{
+            "exchange": "NSE", "symbol": "AUDIT", "company_name": "",
+            "purpose": "Historical cash dividend", "isin": "", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": "",
+            "action_type": "CASH_DIVIDEND", "ex_date": date(2026, 6, 1),
+            "record_date": None, "payment_date": None,
+            "dividend_per_share": Decimal("2.50"), "old_units": None, "new_units": None,
+            "status": "", "source_url": "https://finance.yahoo.com/quote/AUDIT.NS/",
+            "provider_origin": "historical_actions",
+        }]
+        before = {
+            "actions": CorporateAction.objects.count(),
+            "exposures": CorporateActionExposure.objects.count(),
+            "reconciliations": CorporateActionReconciliation.objects.count(),
+            "notifications": CorporateActionNotification.objects.count(),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = os.path.join(directory, "yahoo_corporate_actions_audit.json")
+            call_command(
+                "monitor_corporate_actions", "--source", "yahoo", "--since", "2026-01-01",
+                "--until", "2026-12-31", "--dry-run", "--report-json", report_path,
+                verbosity=0,
+            )
+            with open(report_path, encoding="utf-8") as report_file:
+                report = json.load(report_file)
+        after = {
+            "actions": CorporateAction.objects.count(),
+            "exposures": CorporateActionExposure.objects.count(),
+            "reconciliations": CorporateActionReconciliation.objects.count(),
+            "notifications": CorporateActionNotification.objects.count(),
+        }
+        self.assertEqual(before, after)
+        self.assertEqual(report["summary"]["yahoo_records"], 1)
+        self.assertEqual(report["summary"]["yahoo_symbols"], 1)
+        self.assertEqual(report["events"][0]["source"], "YAHOO_FINANCE")
+        self.assertTrue(report["events"][0]["identity_match_required"])
+        self.assertEqual(report["events"][0]["reconciliation_status"], "IDENTITY_REVIEW_REQUIRED")
+        self.assertEqual(report["events"][0]["dividend_per_share"], "2.50")
+
     @patch("corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider.fetch_symbol")
     def test_dry_run_json_report_does_not_mutate_database(self, fetch_symbol):
         asset = Asset.objects.create(

@@ -101,6 +101,44 @@ class CorporateActionAuditParsingTests(TestCase):
         self.assertIsNone(rows[2]["duplicate_of"])
 
 
+    def test_required_source_identity_never_falls_back_to_current_asset_isin(self):
+        from corporate_actions.audit import build_event_audit
+        event = {
+            "action_type": "CASH_DIVIDEND", "isin": "", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": "INE000A01011",
+            "symbol": "EXAMPLE", "ex_date": date(2026, 6, 1),
+            "dividend_per_share": "1.50",
+            "historical_identity_status": "UNRESOLVED",
+        }
+        with patch("corporate_actions.audit.inspect_isin_exposures") as inspect:
+            audit = build_event_audit(event, "NSE_CORPORATE_ACTIONS", "", {})
+        inspect.assert_called_once_with("")
+        self.assertIsNone(audit["isin"])
+        self.assertTrue(audit["identity_match_required"])
+        self.assertEqual(audit["historical_identity_status"], "UNRESOLVED")
+        self.assertEqual(audit["reconciliation_status"], "IDENTITY_REVIEW_REQUIRED")
+        self.assertTrue(any("verified historical ISIN mapping" in reason for reason in audit["review_reasons"]))
+
+    def test_verified_historical_isin_is_used_for_event_date_audit(self):
+        from corporate_actions.audit import build_event_audit
+        event = {
+            "action_type": "CASH_DIVIDEND", "isin": "", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": "INE999Z99999",
+            "historical_isin": "INE000A01011",
+            "historical_identity_status": "MATCHED",
+            "symbol": "EXAMPLE", "ex_date": date(2026, 6, 1),
+            "dividend_per_share": "1.50",
+        }
+        expected = {"direct_equity": [], "mutual_fund": [], "pms": []}
+        with patch("corporate_actions.audit.inspect_isin_exposures", return_value=(expected, [])) as inspect:
+            audit = build_event_audit(event, "NSE_CORPORATE_ACTIONS", "", {})
+        inspect.assert_called_once_with("INE000A01011")
+        self.assertEqual(audit["isin"], "INE000A01011")
+        self.assertEqual(audit["historical_identity_status"], "MATCHED")
+        self.assertFalse(audit["identity_match_required"])
+
+
+
 class CorporateActionExposureAuditTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="audit-test", password="test-password")

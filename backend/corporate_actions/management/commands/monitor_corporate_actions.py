@@ -298,9 +298,14 @@ class Command(BaseCommand):
                 return
             source_isin = str(event.get("source_isin") or event.get("isin") or "").strip().upper()
             ex_date = event.get("ex_date")
+            identity_review_prefixes = (
+                "No verified historical ISIN mapping covers this event date;",
+                "Source ISIN unavailable;",
+                "Source ISIN and symbol are unavailable;",
+            )
             non_identity_review_reasons = [
                 reason for reason in audit.get("review_reasons", [])
-                if not reason.startswith("Source ISIN unavailable;")
+                if not reason.startswith(identity_review_prefixes)
             ]
             missing_isin_candidate = bool(
                 not source_isin and (event.get("symbol") or event.get("company_name")) and event.get("action_type")

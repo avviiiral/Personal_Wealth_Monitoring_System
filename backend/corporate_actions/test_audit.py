@@ -297,6 +297,7 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(action.status, "PENDING")
         self.assertEqual(action.action_type, "CASH_DIVIDEND")
         self.assertEqual(action.cash_per_unit, Decimal("4"))
+        self.assertEqual(action.resulting_security_name, "")
         reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
         self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")
         self.assertEqual(reconciliation.candidate_asset_ids, [asset.id])

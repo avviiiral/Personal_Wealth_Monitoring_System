@@ -146,6 +146,31 @@ class CorporateActionServiceTests(TestCase):
         self.assertTrue(audit["identity_match_required"])
         self.assertEqual(audit["reconciliation_status"], "IDENTITY_REVIEW_REQUIRED")
 
+    def test_exchange_suffixed_asset_symbol_is_reconciled_from_yahoo_base_symbol(self):
+        asset = Asset.objects.create(
+            owner=self.user, name="ICICI Bank Limited",
+            category=AssetCategory.STOCK, symbol="ICICIBANK.NS",
+            isin="INE090A01021",
+        )
+        action = self.make_action(
+            isin="", symbol="ICICIBANK", exchange="NSE",
+            security_name="ICICIBANK", status=CorporateActionStatus.PENDING,
+        )
+
+        stats = discover_exposures_and_reconcile(action)
+
+        reconciliation = CorporateActionReconciliation.objects.get(
+            action=action, owner=self.user
+        )
+        self.assertEqual(stats["direct"], 1)
+        self.assertEqual(reconciliation.status, CorporateActionReconciliationStatus.PENDING_USER_APPROVAL)
+        self.assertEqual(reconciliation.identity_match_method, "SYMBOL")
+        self.assertEqual(reconciliation.candidate_asset_ids, [asset.id])
+        self.assertTrue(CorporateActionNotification.objects.filter(
+            action=action, owner=self.user
+        ).exists())
+        self.assertFalse(Transaction.objects.filter(asset=asset).exists())
+
     def test_missing_isin_action_requires_user_approval_without_transaction_write(self):
         asset = Asset.objects.create(
             owner=self.user, name="Example Limited", category=AssetCategory.STOCK,

@@ -121,8 +121,13 @@ def build_event_audit(event, source, source_url, metadata):
     source_isin = str(event.get("source_isin") or "").strip().upper()
     resolved_isin = str(event.get("resolved_isin") or event.get("isin") or "").strip().upper()
     source_isin_required = bool(event.get("source_isin_required"))
-    isin = source_isin or ("" if source_isin_required else resolved_isin)
-    isin_mismatch = bool(source_isin and resolved_isin and source_isin != resolved_isin)
+    historical_isin = str(event.get("historical_isin") or "").strip().upper()
+    historical_identity_status = str(event.get("historical_identity_status") or "NOT_CHECKED")
+    # A historical ISIN is accepted only when the dated identifier resolver
+    # supplies a verified mapping for this event date. Current portfolio ISINs
+    # and unreviewed candidates are never substituted.
+    isin = source_isin or (historical_isin if historical_identity_status == "MATCHED" else "") or ("" if source_isin_required else resolved_isin)
+    isin_mismatch = bool(source_isin and historical_isin and historical_identity_status == "MATCHED" and source_isin != historical_isin)
     exposures, errors = inspect_isin_exposures(isin)
     purpose = event.get("purpose") or metadata.get("purpose") or ""
     dividend = _decimal(event.get("dividend_per_share"))
@@ -139,7 +144,9 @@ def build_event_audit(event, source, source_url, metadata):
     if not action_type:
         reasons.append("Corporate-action purpose is ambiguous or unsupported.")
     if isin_mismatch:
-        reasons.append(f"Source ISIN {source_isin} differs from portfolio ISIN {resolved_isin}; manual identity review is required.")
+        reasons.append(f"Source ISIN {source_isin} differs from verified historical ISIN {historical_isin}; manual identity review is required.")
+    if source_isin_required and not source_isin and historical_identity_status != "MATCHED":
+        reasons.append("No verified historical ISIN mapping covers this event date; security identity review is required.")
     if action_type == "BONUS" and re.search(r"\b(?:ncrps|non[- ]?convertible\s+redeemable\s+preference)", purpose, re.I):
         reasons.append("NCRPS/preference-share entitlement requires instrument-class verification; ordinary equity adjustment is blocked.")
     if not event.get("ex_date"):
@@ -181,6 +188,8 @@ def build_event_audit(event, source, source_url, metadata):
         "classification_status": "CLASSIFIED" if action_type else "MANUAL_REVIEW",
         "validation_status": "VALID" if not reasons else "MANUAL_REVIEW",
         "identity_match_required": identity_match_required,
+        "historical_identity_status": historical_identity_status,
+        "historical_isin": historical_isin or None,
         "reconciliation_status": reconciliation, "reconciliation_errors": errors,
         "review_reasons": reasons, "skip_reason": "; ".join(reasons) if reasons else None,
         "duplicate_of": None, "source_metadata": metadata,

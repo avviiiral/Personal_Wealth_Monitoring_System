@@ -45,6 +45,23 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
         ticker.get_splits.assert_called_once_with(period="max")
         ticker.get_corporate_actions.assert_called_once_with()
 
+    def test_missing_announced_actions_method_uses_historical_endpoints(self):
+        class LegacyTicker:
+            def get_dividends(self, period="max"):
+                return pd.Series([1.25], index=pd.to_datetime(["2026-05-10"]))
+
+            def get_splits(self, period="max"):
+                return pd.Series(dtype=float)
+
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=lambda symbol: LegacyTicker())
+
+        events = provider.fetch_symbol("RELIANCE.NS", date(2026, 1, 1), date(2026, 12, 31))
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["action_type"], CorporateActionType.CASH_DIVIDEND)
+        self.assertEqual(events[0]["dividend_per_share"], Decimal("1.25"))
+        self.assertEqual(events[0]["provider_origin"], "historical_dividends")
+
     def test_announced_actions_are_included_and_preferred_for_duplicate_date(self):
         ticker = Mock()
         ticker.get_dividends.return_value = pd.Series(

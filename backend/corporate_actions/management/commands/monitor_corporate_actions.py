@@ -212,7 +212,10 @@ class Command(BaseCommand):
             filing_qs = filing_qs.filter(published_at__gte=timezone.now() - timedelta(hours=hours))
         filings = list(filing_qs.order_by("-published_at")[:int(cfg.get("max_events_per_run", 500))]) if options["source"] in {"filings", "both", "all"} else []
 
-        if options["source"] in {"yahoo", "all"}:
+        if options["source"] == "yahoo" and not cfg.get("yahoo_enabled", True):
+            raise CommandError("Yahoo corporate-action ingestion is disabled. Set corporate_actions.yahoo_enabled=true.")
+
+        if options["source"] in {"yahoo", "all"} and cfg.get("yahoo_enabled", True):
             # Limit Yahoo requests to currently held listed equities. Yahoo is
             # supplementary and has no dependable source ISIN for every event.
             yahoo_assets = list(Asset.objects.filter(

@@ -12,6 +12,8 @@ from corporate_actions.audit import (
     extract_dividend_amount,
     extract_entitlement_ratio,
     inspect_isin_exposures,
+    inspect_symbol_identity_candidates,
+    build_event_audit,
     mark_duplicate_events,
 )
 from corporate_actions.models import (
@@ -146,6 +148,62 @@ class CorporateActionExposureAuditTests(TestCase):
         self.user = User.objects.create_user(username="audit-test", password="test-password")
         self.family = FamilyGroup.objects.create(name="Audit family")
         self.isin = "INE000A01000"
+
+    def test_symbol_candidates_are_informational_and_never_become_verified_isin(self):
+        asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Current Held Equity",
+            category=AssetCategory.STOCK, symbol="TESTCO.NS", isin=self.isin,
+        )
+        Holding.objects.create(owner=self.user, family=self.family, asset=asset, quantity=Decimal("25"))
+        zero = Asset.objects.create(
+            owner=self.user, family=self.family, name="Zero Holding",
+            category=AssetCategory.STOCK, symbol="TESTCO", isin="INE000A01001",
+        )
+        Holding.objects.create(owner=self.user, family=self.family, asset=zero, quantity=Decimal("0"))
+        inactive = Asset.objects.create(
+            owner=self.user, family=self.family, name="Inactive Holding",
+            category=AssetCategory.STOCK, symbol="TESTCO", isin="INE000A01002", is_active=False,
+        )
+        Holding.objects.create(owner=self.user, family=self.family, asset=inactive, quantity=Decimal("9"))
+
+        candidates = inspect_symbol_identity_candidates("testco")
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["asset_id"], asset.id)
+        self.assertEqual(candidates[0]["current_isin"], self.isin)
+        self.assertEqual(candidates[0]["quantity"], "25")
+
+        event = {
+            "action_type": "CASH_DIVIDEND", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": self.isin,
+            "symbol": "TESTCO", "ex_date": date(2026, 6, 1),
+            "dividend_per_share": "1.25", "historical_identity_status": "UNRESOLVED",
+        }
+        empty_exposures = {"direct_equity": [], "mutual_fund": [], "pms": []}
+        with patch("corporate_actions.audit.inspect_isin_exposures", return_value=(empty_exposures, [])) as inspect:
+            audit = build_event_audit(event, "YAHOO_FINANCE", "", {})
+        inspect.assert_called_once_with("")
+        self.assertIsNone(audit["isin"])
+        self.assertIsNone(audit["historical_isin"])
+        self.assertEqual(audit["historical_identity_status"], "UNRESOLVED")
+        self.assertEqual(audit["reconciliation_status"], "IDENTITY_REVIEW_REQUIRED")
+        self.assertEqual(audit["exposure_counts"]["direct_equity"], 0)
+        self.assertEqual(audit["identity_candidate_count"], 1)
+        self.assertEqual(audit["identity_candidates"][0]["current_isin"], self.isin)
+
+    def test_symbol_candidate_audit_retains_all_duplicate_symbol_assets(self):
+        first = Asset.objects.create(
+            owner=self.user, family=self.family, name="First Candidate",
+            category=AssetCategory.STOCK, symbol="DUPCO", isin="INE000A01003",
+        )
+        second = Asset.objects.create(
+            owner=self.user, family=self.family, name="Second Candidate",
+            category=AssetCategory.STOCK, symbol="DUPCO.NS", isin="INE000A01004",
+        )
+        Holding.objects.create(owner=self.user, family=self.family, asset=first, quantity=Decimal("1"))
+        Holding.objects.create(owner=self.user, family=self.family, asset=second, quantity=Decimal("2"))
+        candidates = inspect_symbol_identity_candidates("DUPCO.NS")
+        self.assertEqual({item["asset_id"] for item in candidates}, {first.id, second.id})
+
 
     def test_exact_isin_finds_direct_equity_mutual_fund_and_pms(self):
         direct = Asset.objects.create(

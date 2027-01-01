@@ -104,41 +104,47 @@ class YahooFinanceCorporateActionsProvider:
         events = {}
         errors = []
 
-        # Historical actions are returned as a DataFrame with Dividends and
-        # Stock Splits columns by supported yfinance releases.
+        # Fetch dividends and splits through their documented Series APIs.
+        # This avoids depending on get_actions()'s aggregate return shape.
         try:
-            historical = ticker.get_actions(period="max")
-            if historical is not None and not historical.empty:
-                if isinstance(historical, pd.Series):
-                    historical = historical.to_frame()
-                for index, row in historical.iterrows():
+            dividends = ticker.get_dividends(period="max")
+            if dividends is not None and not dividends.empty:
+                for index, value in dividends.items():
                     event_date = _as_date(index)
-                    if not self._in_range(event_date, since, until):
+                    amount = _decimal(value)
+                    if not self._in_range(event_date, since, until) or amount is None or amount <= 0:
                         continue
-                    values = {str(key).strip().lower().replace(" ", "_"): value for key, value in row.items()}
-                    dividend = _decimal(values.get("dividends"))
-                    split = _ratio(values.get("stock_splits"))
-                    if dividend is not None and dividend > 0:
-                        event = self._event(
-                            yahoo_symbol, event_date, CorporateActionType.CASH_DIVIDEND,
-                            amount=dividend, description="Historical cash dividend",
-                            origin="historical_actions",
-                        )
-                        events[(event_date, event["action_type"])] = event
-                    if split is not None and split > 0:
-                        action_type = (
-                            CorporateActionType.REVERSE_SPLIT if split < 1
-                            else CorporateActionType.STOCK_SPLIT
-                        )
-                        event = self._event(
-                            yahoo_symbol, event_date, action_type, ratio=split,
-                            description="Historical stock split",
-                            origin="historical_actions",
-                        )
-                        events[(event_date, action_type)] = event
-        except Exception as exc:  # provider errors must not hide announced events
-            errors.append(f"historical actions: {exc}")
-            logger.warning("Yahoo historical corporate actions failed for %s: %s", yahoo_symbol, exc)
+                    event = self._event(
+                        yahoo_symbol, event_date, CorporateActionType.CASH_DIVIDEND,
+                        amount=amount, description="Historical cash dividend",
+                        origin="historical_dividends",
+                    )
+                    events[(event_date, event["action_type"])] = event
+        except Exception as exc:
+            errors.append(f"historical dividends: {exc}")
+            logger.warning("Yahoo historical dividends failed for %s: %s", yahoo_symbol, exc)
+
+        try:
+            splits = ticker.get_splits(period="max")
+            if splits is not None and not splits.empty:
+                for index, value in splits.items():
+                    event_date = _as_date(index)
+                    split = _ratio(value)
+                    if not self._in_range(event_date, since, until) or split is None or split <= 0:
+                        continue
+                    action_type = (
+                        CorporateActionType.REVERSE_SPLIT if split < 1
+                        else CorporateActionType.STOCK_SPLIT
+                    )
+                    event = self._event(
+                        yahoo_symbol, event_date, action_type, ratio=split,
+                        description="Historical stock split",
+                        origin="historical_splits",
+                    )
+                    events[(event_date, action_type)] = event
+        except Exception as exc:
+            errors.append(f"historical splits: {exc}")
+            logger.warning("Yahoo historical splits failed for %s: %s", yahoo_symbol, exc)
 
         # Announced events may contain richer descriptions and upcoming ex-dates.
         try:

@@ -170,7 +170,7 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["asset_id"], asset.id)
         self.assertEqual(candidates[0]["current_isin"], self.isin)
-        self.assertEqual(candidates[0]["quantity"], "25")
+        self.assertEqual(Decimal(candidates[0]["quantity"]), Decimal("25"))
 
         event = {
             "action_type": "CASH_DIVIDEND", "source_isin": "",

@@ -469,22 +469,49 @@ class MFIntelligenceSync:
             self._mark_checked(scheme, STEP_HOLDINGS)
             return
         allocation = payload.get("asset_allocation") or {}
-        physical = allocation.get("physical") or {}
+        # CharlieAlpha currently publishes the physical sleeves under "spot";
+        # older responses used "physical". Keep both shapes readable so a
+        # provider rollout cannot silently erase previously supported data.
+        physical = allocation.get("spot")
+        if physical is None:
+            physical = allocation.get("physical")
+        physical = physical or {}
         derivatives = allocation.get("derivatives") or {}
         summary = payload.get("comparison_summary") or {}
+
+        def first_present(data, *keys):
+            for key in keys:
+                value = data.get(key)
+                if value is not None:
+                    return value
+            return None
+
+        if not physical and not allocation:
+            logger.warning(
+                "CharlieAlpha holdings payload for scheme %s has no asset_allocation",
+                scheme.amfi_code,
+            )
+            self._bump("holdings_allocation_missing")
+
         defaults = {
             "prev_as_of": to_date(payload.get("prev_as_of")),
             "total_holdings": _to_int(payload.get("total_holdings")) or len(payload.get("holdings") or []),
             "equity_pct": _to_decimal(physical.get("equity_pct")),
             "debt_pct": _to_decimal(physical.get("debt_pct")),
-            "fund_unit_pct": _to_decimal(physical.get("fund_unit_pct")),
+            "fund_unit_pct": _to_decimal(first_present(physical, "mf_pct", "fund_unit_pct")),
             "commodity_pct": _to_decimal(physical.get("commodity_pct")),
             "cash_pct": _to_decimal(physical.get("cash_pct")),
             "total_pct": _to_decimal(physical.get("total_pct")),
-            "derivatives_gross_pct": _to_decimal(derivatives.get("gross_exposure_pct")),
-            "derivatives_net_pct": _to_decimal(derivatives.get("net_exposure_pct")),
+            "derivatives_gross_pct": _to_decimal(
+                first_present(derivatives, "gross_pct", "gross_exposure_pct")
+            ),
+            "derivatives_net_pct": _to_decimal(
+                first_present(derivatives, "net_pct", "net_exposure_pct")
+            ),
             "derivatives_count": _to_int(derivatives.get("count")),
-            "net_equity_exposure_pct": _to_decimal(allocation.get("net_equity_exposure_pct")),
+            "net_equity_exposure_pct": _to_decimal(
+                first_present(allocation, "net_equity_pct", "net_equity_exposure_pct")
+            ),
             "new_additions_count": _to_int(summary.get("new_additions_count")),
             "complete_exits_count": _to_int(summary.get("complete_exits_count")),
             "increased_count": _to_int(summary.get("increased_count")),

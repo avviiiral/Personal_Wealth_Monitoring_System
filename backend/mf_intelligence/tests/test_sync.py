@@ -65,12 +65,97 @@ class SyncTests(TestCase):
 
         snapshot = MFHoldingSnapshot.objects.get(scheme=fund)
         self.assertEqual(str(snapshot.equity_pct), FAKE_EQUITY_PCT)
+        self.assertEqual(str(snapshot.debt_pct), "0.0000")
+        self.assertEqual(str(snapshot.cash_pct), "5.0000")
+        self.assertEqual(str(snapshot.derivatives_gross_pct), "0.0000")
         self.assertEqual(snapshot.complete_exits_count, 1)
         self.assertEqual(MFHolding.objects.filter(snapshot=snapshot, is_exit=True).count(), 1)
         self.assertEqual(MFHolding.objects.filter(snapshot=snapshot, is_exit=False).count(), 4)
 
         self.assertEqual(MFBenchmark.objects.exclude(latest_date__isnull=True).count(), 2)
         self.assertTrue(MFBenchmarkMonthly.objects.exists())
+
+    def test_current_spot_allocation_schema_persists_provider_field_names(self):
+        self.sync(categories=["multi-cap"], steps=[])
+        scheme = MFScheme.objects.get(amfi_code=FUND_A)
+        payload = self.client_api.holdings(FUND_A)
+        payload["asset_allocation"] = {
+            "spot": {
+                "equity_pct": 98.08,
+                "debt_pct": 0.0,
+                "mf_pct": 0.16,
+                "commodity_pct": 0.61,
+                "cash_pct": 1.15,
+                "total_pct": 100.0,
+            },
+            "derivatives": {
+                "gross_pct": 0.0,
+                "net_pct": 0.0,
+                "count": 0,
+            },
+            "net_equity_pct": 98.08,
+        }
+
+        MFIntelligenceSync(client=self.client_api, workers=1).store_holdings(scheme, payload)
+        snapshot = MFHoldingSnapshot.objects.get(scheme=scheme)
+
+        self.assertEqual(str(snapshot.equity_pct), "98.0800")
+        self.assertEqual(str(snapshot.debt_pct), "0.0000")
+        self.assertEqual(str(snapshot.fund_unit_pct), "0.1600")
+        self.assertEqual(str(snapshot.commodity_pct), "0.6100")
+        self.assertEqual(str(snapshot.cash_pct), "1.1500")
+        self.assertEqual(str(snapshot.total_pct), "100.0000")
+        self.assertEqual(str(snapshot.derivatives_gross_pct), "0.0000")
+        self.assertEqual(str(snapshot.derivatives_net_pct), "0.0000")
+        self.assertEqual(str(snapshot.net_equity_exposure_pct), "98.0800")
+
+    def test_legacy_physical_allocation_schema_remains_supported(self):
+        self.sync(categories=["multi-cap"], steps=[])
+        scheme = MFScheme.objects.get(amfi_code=FUND_A)
+        payload = self.client_api.holdings(FUND_A)
+        payload["asset_allocation"] = {
+            "physical": {
+                "equity_pct": 95.0,
+                "debt_pct": 2.0,
+                "fund_unit_pct": 1.0,
+                "commodity_pct": 0.5,
+                "cash_pct": 1.5,
+                "total_pct": 100.0,
+            },
+            "derivatives": {
+                "gross_exposure_pct": 3.0,
+                "net_exposure_pct": 1.0,
+                "count": 2,
+            },
+            "net_equity_exposure_pct": 96.0,
+        }
+
+        MFIntelligenceSync(client=self.client_api, workers=1).store_holdings(scheme, payload)
+        snapshot = MFHoldingSnapshot.objects.get(scheme=scheme)
+
+        self.assertEqual(str(snapshot.fund_unit_pct), "1.0000")
+        self.assertEqual(str(snapshot.derivatives_gross_pct), "3.0000")
+        self.assertEqual(str(snapshot.derivatives_net_pct), "1.0000")
+        self.assertEqual(str(snapshot.net_equity_exposure_pct), "96.0000")
+        self.assertEqual(snapshot.derivatives_count, 2)
+
+    def test_allocation_zero_is_not_treated_as_missing(self):
+        self.sync(categories=["multi-cap"], steps=[])
+        scheme = MFScheme.objects.get(amfi_code=FUND_A)
+        payload = self.client_api.holdings(FUND_A)
+        payload["asset_allocation"] = {
+            "spot": {"equity_pct": 0, "debt_pct": 0, "mf_pct": 0, "commodity_pct": 0, "cash_pct": 100, "total_pct": 100},
+            "derivatives": {"gross_pct": 0, "net_pct": 0, "count": 0},
+            "net_equity_pct": 0,
+        }
+
+        MFIntelligenceSync(client=self.client_api, workers=1).store_holdings(scheme, payload)
+        snapshot = MFHoldingSnapshot.objects.get(scheme=scheme)
+
+        self.assertEqual(str(snapshot.equity_pct), "0.0000")
+        self.assertEqual(str(snapshot.fund_unit_pct), "0.0000")
+        self.assertEqual(str(snapshot.derivatives_gross_pct), "0.0000")
+        self.assertEqual(str(snapshot.net_equity_exposure_pct), "0.0000")
 
     def test_only_growth_plans_of_selected_plan_are_fetched(self):
         self.sync(categories=["multi-cap"])

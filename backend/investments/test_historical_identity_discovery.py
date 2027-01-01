@@ -102,6 +102,26 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         self.tx.refresh_from_db()
         self.assertEqual((self.tx.transaction_date, self.tx.quantity, self.tx.amount), before)
 
+    def test_discovery_dry_run_does_not_create_checkpoints(self):
+        class EmptyProvider:
+            name = "NSE_SECURITY_MASTER"
+
+            def discover(self, asset, since, until):
+                return iter(())
+
+        with patch.object(HistoricalIdentityDiscoveryService, "PROVIDERS", (EmptyProvider(),)):
+            result = HistoricalIdentityDiscoveryService.discover_asset(
+                self.asset,
+                since=date(2017, 1, 1),
+                until=date(2027, 1, 1),
+                dry_run=True,
+                force_refresh=True,
+                exchange="NSE",
+            )
+
+        self.assertEqual(result["providers"], 1)
+        self.assertEqual(SecurityIdentityDiscoveryCheckpoint.objects.count(), 0)
+
     def test_checkpoint_is_scoped_and_unique(self):
         checkpoint, created = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
             provider="TEST", scope=f"asset:{self.asset.pk}")

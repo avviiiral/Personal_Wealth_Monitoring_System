@@ -116,6 +116,29 @@ def inspect_isin_exposures(isin):
     return result, errors
 
 
+def inspect_symbol_identity_candidates(symbol):
+    """Return active held-stock ticker candidates, not verified historical identities."""
+    normalized = re.sub(r"\.(?:NS|BO)$", "", str(symbol or "").strip().upper())
+    if not normalized:
+        return []
+    rows = Asset.objects.filter(
+        is_active=True, category=AssetCategory.STOCK, holding__quantity__gt=0,
+    ).select_related("holding").order_by("symbol", "id")
+    candidates = []
+    for asset in rows:
+        asset_symbol = re.sub(r"\.(?:NS|BO)$", "", str(asset.symbol or "").strip().upper())
+        if asset_symbol != normalized:
+            continue
+        candidates.append({
+            "asset_id": asset.id,
+            "investment_name": asset.name,
+            "symbol": asset.symbol or "",
+            "current_isin": (asset.isin or "").strip().upper() or None,
+            "quantity": str(asset.holding.quantity),
+            "family_id": asset.family_id or asset.holding.family_id,
+        })
+    return candidates
+
 def build_event_audit(event, source, source_url, metadata):
     action_type = event.get("action_type")
     source_isin = str(event.get("source_isin") or "").strip().upper()
@@ -136,6 +159,10 @@ def build_event_audit(event, source, source_url, metadata):
         )
     )
     exposures, errors = inspect_isin_exposures(isin)
+    identity_candidates = (
+        inspect_symbol_identity_candidates(event.get("symbol"))
+        if not isin and event.get("symbol") else []
+    )
     purpose = event.get("purpose") or metadata.get("purpose") or ""
     dividend = _decimal(event.get("dividend_per_share"))
     if dividend is None and action_type == "CASH_DIVIDEND":
@@ -194,6 +221,8 @@ def build_event_audit(event, source, source_url, metadata):
         "old_units": str(old_units) if old_units is not None else None,
         "new_units": str(new_units) if new_units is not None else None,
         "exposures": exposures, "exposure_counts": {key: len(value) for key, value in exposures.items()},
+        "identity_candidates": identity_candidates,
+        "identity_candidate_count": len(identity_candidates),
         "classification_status": "CLASSIFIED" if action_type else "MANUAL_REVIEW",
         "validation_status": "VALID" if not reasons else "MANUAL_REVIEW",
         "identity_match_required": identity_review_required,

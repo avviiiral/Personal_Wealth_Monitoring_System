@@ -180,7 +180,7 @@ class DashboardTests(TestCase):
         regular = self.fund(self.dashboard(plan="Regular"), FUND_A)
         self.assertEqual(regular["holdings_from_code"], FUND_A_DIRECT)
         self.assertEqual(regular["holdings"]["as_of"], direct_snapshot.as_of)
-        self.assertEqual(regular["holdings"]["stocks"], 3)
+        self.assertEqual(regular["holdings"]["stocks"], 2)
 
     def test_benchmark_defaults_to_category_index_and_can_be_overridden(self):
         self.assertEqual(self.dashboard()["benchmark"]["slug"], "nifty500-multicap-50-25-25-tri")

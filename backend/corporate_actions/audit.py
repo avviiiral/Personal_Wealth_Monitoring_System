@@ -159,15 +159,18 @@ def build_event_audit(event, source, source_url, metadata):
         reasons.append("Dividend per-share amount is not explicitly available.")
     has_exposure = any(exposures[key] for key in exposures)
     identity_match_required = bool(not isin and (event.get("symbol") or event.get("company_name")))
+    identity_review_required = bool(identity_match_required or (
+        source_isin_required and not source_isin and historical_identity_status != "MATCHED"
+    ))
     if identity_match_required and not event.get("symbol"):
         reasons.append("Source ISIN and symbol are unavailable; exact full-name candidate review may be possible.")
 
     if identity_match_required:
         reasons.append("Source ISIN unavailable; any symbol/name candidate requires explicit user approval.")
+    elif source_isin_required and not source_isin and historical_identity_status == "MATCHED":
+        reasons = [reason for reason in reasons if "No verified historical ISIN mapping covers this event date" not in reason]
     reconciliation = (
-        "IDENTITY_REVIEW_REQUIRED" if identity_match_required or (
-            source_isin_required and not source_isin and historical_identity_status != "MATCHED"
-        ) else
+        "IDENTITY_REVIEW_REQUIRED" if identity_review_required else
         "RECONCILIATION_FAILED" if errors else
         "ISIN_MISMATCH" if isin_mismatch else
         "SOURCE_ISIN_MISSING" if not isin else
@@ -189,7 +192,7 @@ def build_event_audit(event, source, source_url, metadata):
         "exposures": exposures, "exposure_counts": {key: len(value) for key, value in exposures.items()},
         "classification_status": "CLASSIFIED" if action_type else "MANUAL_REVIEW",
         "validation_status": "VALID" if not reasons else "MANUAL_REVIEW",
-        "identity_match_required": identity_match_required,
+        "identity_match_required": identity_review_required,
         "historical_identity_status": historical_identity_status,
         "historical_isin": historical_isin or None,
         "reconciliation_status": reconciliation, "reconciliation_errors": errors,

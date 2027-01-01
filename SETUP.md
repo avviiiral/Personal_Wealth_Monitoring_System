@@ -399,7 +399,7 @@ Every financial record (transactions, assets, holdings, MIS notes, Liquid Positi
 2. Log in as Admin or above, make sure the right family is active in the header, and go to **Portfolio**.
 3. Choose **Import** and select your `.xlsx` or `.csv` file. Every worksheet is scanned. A sheet is used when one of its rows has all of these headers: `Family Name` (or `Family Member`), `Asset Class`, `Sub Class`, `Asset Name`, `Underlying`, `Advisors`, `ISIN`, `Date`, `Trans. Type`, `Quantity`, `Price`, `Amount`. A summary sheet with `Family Name`, `Portfolio Name`, `Asset Class`, `Advisors`, `Asset Name`, `ISIN` is optional.
 4. If the preview finds duplicates, tick the ones you really want to import; the others are skipped.
-5. Every asset the import touches gets an **immediate background price refresh**, imported mutual-fund schemes get a NAV refresh, and an NSE corporate-action scan starts. There's no need to wait for the scheduled run.
+5. Every asset the import touches gets an **immediate background price refresh**, imported mutual-fund schemes get a NAV refresh, and a multi-provider corporate-action scan starts. There's no need to wait for the scheduled run.
 
 Rows are always imported into your **active family**. The same importer is available from the command line: `python manage.py import_transactions --username <user> --file <path>` (see [commands.md](./commands.md#import_transactions)).
 
@@ -836,7 +836,7 @@ GEMINI_API_KEY=your-key
 
 ### 11.2 Run the backend with a real server
 
-Both options are already in `requirements.txt` and serve the same app on the same port as `runserver`. Both start the in-process schedulers once per process; check `logs/price_updates.log` and `logs/news.log` for the start-up lines. Two jobs start **only** under `runserver`: the Watch List refresh and the daily corporate-action scan. Run `python manage.py refresh_watchlist` and `python manage.py monitor_corporate_actions` from Task Scheduler, cron or a systemd timer instead.
+Both options are already in `requirements.txt` and serve the same app on the same port as `runserver`. Both start the in-process schedulers once per process; check `logs/price_updates.log` and `logs/news.log` for the start-up lines. Two jobs start **only** under `runserver`: the Watch List refresh and the daily corporate-action scan. Run `python manage.py refresh_watchlist` and `python manage.py monitor_corporate_actions --source all` from Task Scheduler, cron or a systemd timer instead.
 
 **WSGI — waitress**
 

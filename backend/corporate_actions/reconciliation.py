@@ -73,7 +73,7 @@ def match_yahoo_event_to_nse(
             yahoo_type = next(iter(possible_types))
     typed = [row for row in candidates if classify_action(row.get("purpose")) == yahoo_type]
     if not yahoo_type or not typed:
-        return {"status": "NSE_CONFLICT", "reason": "Same symbol and ex-date exist, but action type does not agree.", "matched_record": None}
+        return {"status": "NSE_CONFLICT", "reason": "Same symbol and ex-date exist, but action type does not agree.", "matched_record": candidates[0] if len(candidates) == 1 else None, "nse_candidate_found": True}
 
     verified = []
     partial = []
@@ -107,16 +107,18 @@ def match_yahoo_event_to_nse(
             "status": "CORROBORATED",
             "reason": "Exact symbol, ex-date, action type and event terms agree with one NSE record.",
             "matched_record": row,
+            "nse_candidate_found": True,
         }
     if len(verified) > 1:
-        return {"status": "AMBIGUOUS", "reason": "Multiple NSE records match the Yahoo event terms.", "matched_record": None}
+        return {"status": "AMBIGUOUS", "reason": "Multiple NSE records match the Yahoo event terms.", "matched_record": None, "nse_candidate_found": True}
     if len(partial) == 1:
         row = partial[0]
         return {
             "status": "PARTIAL_MATCH",
             "reason": "Symbol, ex-date and action type agree; NSE terms are insufficient for full verification.",
             "matched_record": row,
+            "nse_candidate_found": True,
         }
     if len(partial) > 1:
-        return {"status": "AMBIGUOUS", "reason": "Multiple NSE records match the available event fields.", "matched_record": None}
-    return {"status": "NSE_CONFLICT", "reason": "NSE event terms do not agree with Yahoo.", "matched_record": None}
+        return {"status": "AMBIGUOUS", "reason": "Multiple NSE records match the available event fields.", "matched_record": None, "nse_candidate_found": True}
+    return {"status": "NSE_CONFLICT", "reason": "NSE event terms do not agree with Yahoo.", "matched_record": typed[0] if len(typed) == 1 else None, "nse_candidate_found": True}

@@ -168,6 +168,20 @@ class DashboardTests(TestCase):
         self.assertEqual(direct["holdings"]["stocks"], 3)
         self.assertIsNone(direct["returns"]["1y"])  # Direct NAV was not synced
 
+    def test_regular_plan_uses_newer_direct_plan_disclosure(self):
+        direct_sync = MFIntelligenceSync(client=FakeCharlieAlpha(), workers=1)
+        direct_sync.run(categories=["multi-cap"], plans=["Direct"], steps=[STEP_HOLDINGS])
+
+        direct_scheme = MFScheme.objects.get(amfi_code=FUND_A_DIRECT)
+        direct_snapshot = MFHoldingSnapshot.objects.get(scheme=direct_scheme)
+        direct_snapshot.as_of = direct_snapshot.as_of.replace(month=11, day=30)
+        direct_snapshot.save(update_fields=["as_of"])
+
+        regular = self.fund(self.dashboard(plan="Regular"), FUND_A)
+        self.assertEqual(regular["holdings_from_code"], FUND_A_DIRECT)
+        self.assertEqual(regular["holdings"]["as_of"], direct_snapshot.as_of)
+        self.assertEqual(regular["holdings"]["stocks"], 2)
+
     def test_benchmark_defaults_to_category_index_and_can_be_overridden(self):
         self.assertEqual(self.dashboard()["benchmark"]["slug"], "nifty500-multicap-50-25-25-tri")
         self.assertEqual(self.dashboard(benchmark="nifty-500-tri")["benchmark"]["slug"], "nifty-500-tri")

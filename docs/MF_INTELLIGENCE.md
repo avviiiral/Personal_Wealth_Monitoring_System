@@ -75,8 +75,11 @@ sync starts. Only one sync runs per process at a time (an in-process lock, not
 a database lock). Log lines go to `backend/logs/application.log`.
 
 Admins (and above) can also start a sync from the page; Viewers can only read.
-Holdings are a fund-level disclosure, so a Direct plan without its own
-disclosure reuses its Regular sibling's holdings.
+Holdings are fund-level disclosures shared by Regular and Direct plans. For a
+selected plan, the dashboard compares its snapshot with the matching opposite-plan
+scheme (same category, AMC and plan/option-free name) and uses the newest available
+disclosure. The `holdings_from_code` field identifies a sibling source when used.
+The default sync fetches Regular; use `--plan Both` to refresh both plan variants.
 
 ## API
 

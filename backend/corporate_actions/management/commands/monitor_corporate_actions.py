@@ -84,6 +84,22 @@ def build_symbol_isin_map(assets):
     }
 
 
+def candidate_assets_for_event(event, security_name):
+    """Find held-stock identity candidates using the provider's exchange symbol format."""
+    event_symbol = str(event.get("symbol") or "").strip().upper()
+    exchange = str(event.get("exchange") or "").strip().upper()
+    exchange_suffix = ".NS" if exchange == "NSE" else ".BO" if exchange == "BSE" else ""
+    symbol_candidates = {event_symbol} if event_symbol else set()
+    if event_symbol and exchange_suffix:
+        symbol_candidates.add(event_symbol + exchange_suffix)
+    candidate_filter = Q(name__iexact=security_name)
+    if symbol_candidates:
+        candidate_filter |= Q(symbol__in=symbol_candidates)
+    return Asset.objects.filter(
+        is_active=True, category=AssetCategory.STOCK
+    ).filter(candidate_filter)
+
+
 def classify_filing(filing):
     subject = (filing.subject or "").strip().lower()
     details = (filing.details or "").strip().lower()
@@ -365,21 +381,7 @@ class Command(BaseCommand):
                 owners = set(direct_owner_ids) | set(mf_owner_ids) | set(member_ids)
             else:
                 # Derive only owners with exact symbol or exact name stock candidates.
-                event_symbol = str(event.get("symbol") or "").strip().upper()
-                exchange_suffix = (
-                    ".NS" if (event.get("exchange") or "").upper() == "NSE"
-                    else ".BO" if (event.get("exchange") or "").upper() == "BSE"
-                    else ""
-                )
-                symbol_candidates = {event_symbol} if event_symbol else set()
-                if event_symbol and exchange_suffix:
-                    symbol_candidates.add(event_symbol + exchange_suffix)
-                candidate_filter = Q(name__iexact=defaults["security_name"])
-                if symbol_candidates:
-                    candidate_filter |= Q(symbol__in=symbol_candidates)
-                candidate_assets = Asset.objects.filter(
-                    is_active=True, category=AssetCategory.STOCK
-                ).filter(candidate_filter)
+                candidate_assets = candidate_assets_for_event(event, defaults["security_name"])
                 owners = set(candidate_assets.exclude(owner__isnull=True).values_list("owner_id", flat=True))
                 family_ids = set(candidate_assets.exclude(family_id__isnull=True).values_list("family_id", flat=True))
                 member_ids = FamilyMembership.objects.filter(

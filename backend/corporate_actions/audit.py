@@ -162,13 +162,10 @@ def build_event_audit(event, source, source_url, metadata):
     identity_review_required = bool(identity_match_required or (
         source_isin_required and not source_isin and historical_identity_status != "MATCHED"
     ))
-    if identity_match_required and not event.get("symbol"):
+    if identity_review_required and not event.get("symbol"):
         reasons.append("Source ISIN and symbol are unavailable; exact full-name candidate review may be possible.")
-
-    if identity_match_required:
+    if identity_review_required:
         reasons.append("Source ISIN unavailable; any symbol/name candidate requires explicit user approval.")
-    elif source_isin_required and not source_isin and historical_identity_status == "MATCHED":
-        reasons = [reason for reason in reasons if "No verified historical ISIN mapping covers this event date" not in reason]
     reconciliation = (
         "IDENTITY_REVIEW_REQUIRED" if identity_review_required else
         "RECONCILIATION_FAILED" if errors else

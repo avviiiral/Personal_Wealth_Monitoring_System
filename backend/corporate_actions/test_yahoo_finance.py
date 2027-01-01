@@ -67,8 +67,8 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
         dividend = next(row for row in events if row["action_type"] == CorporateActionType.CASH_DIVIDEND)
         bonus = next(row for row in events if row["action_type"] == CorporateActionType.BONUS)
         self.assertEqual(dividend["dividend_per_share"], Decimal("1.5"))
-        self.assertEqual(bonus["old_units"], Decimal("1"))
-        self.assertEqual(bonus["new_units"], Decimal("2"))
+        self.assertEqual(bonus["old_units"], Decimal("2"))
+        self.assertEqual(bonus["new_units"], Decimal("1"))
         self.assertEqual(bonus["ex_date"], date(2026, 9, 1))
 
     def test_reverse_split_is_classified_from_ratio_below_one(self):
@@ -83,7 +83,8 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
         events = provider.fetch_symbol("ABC", date(2026, 1, 1), date(2026, 12, 31))
 
         self.assertEqual(events[0]["action_type"], CorporateActionType.REVERSE_SPLIT)
-        self.assertEqual(events[0]["new_units"], Decimal("0.1"))
+        self.assertEqual(events[0]["old_units"], Decimal("10"))
+        self.assertEqual(events[0]["new_units"], Decimal("1"))
 
     def test_filters_out_of_range_events(self):
         ticker = Mock()

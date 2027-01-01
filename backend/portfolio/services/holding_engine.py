@@ -197,9 +197,14 @@ class HoldingCalculationEngine:
             # --------------------------------------------------
 
             elif tx_type == TransactionType.SPLIT:
-
-                if tx_quantity > 0:
+                # Positive quantities add shares for a forward split; negative
+                # quantities remove shares for a reverse split. Cost basis is
+                # unchanged unless the resulting position is zero.
+                if tx_quantity != 0:
                     quantity += tx_quantity
+                    if quantity <= 0:
+                        quantity = HoldingCalculationEngine.ZERO
+                        invested_value = HoldingCalculationEngine.ZERO
 
             # --------------------------------------------------
             # OTHER

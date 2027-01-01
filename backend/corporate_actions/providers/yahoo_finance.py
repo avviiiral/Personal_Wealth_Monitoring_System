@@ -132,16 +132,29 @@ class YahooFinanceCorporateActionsProvider:
                     split = _ratio(value)
                     if not self._in_range(event_date, since, until) or split is None or split <= 0:
                         continue
-                    action_type = (
-                        CorporateActionType.REVERSE_SPLIT if split < 1
-                        else CorporateActionType.STOCK_SPLIT
-                    )
+                    # Yahoo's historical splits series can encode bonus issues
+                    # as non-integral adjustment factors (for example 1.5 for a
+                    # 1:2 bonus). The ratio alone cannot distinguish a bonus from
+                    # a split, so only classify integral split factors here.
+                    # Ambiguous factors remain visible for manual review and are
+                    # never silently posted to the portfolio ledger.
+                    if split < 1:
+                        action_type = CorporateActionType.REVERSE_SPLIT
+                    elif split == split.to_integral_value():
+                        action_type = CorporateActionType.STOCK_SPLIT
+                    else:
+                        action_type = None
                     event = self._event(
                         yahoo_symbol, event_date, action_type, ratio=split,
-                        description="Historical stock split",
+                        description=(
+                            "Historical stock split" if action_type
+                            else f"Unclassified historical ratio action (factor {split})"
+                        ),
                         origin="historical_splits",
                     )
-                    events[(event_date, action_type)] = event
+                    if action_type is None:
+                        event["unclassified_ratio"] = split
+                    events[(event_date, action_type or "UNCLASSIFIED_RATIO")] = event
         except Exception as exc:
             errors.append(f"historical splits: {exc}")
             logger.warning("Yahoo historical splits failed for %s: %s", yahoo_symbol, exc)

@@ -264,6 +264,8 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(resolve_identifier.call_args_list[1].kwargs["identifier_type"], "ISIN")
         self.assertEqual(report["events"][0]["historical_identity_status"], "MATCHED")
         self.assertEqual(report["events"][0]["isin"], self.isin)
+        self.assertFalse(report["events"][0]["identity_match_required"])
+        self.assertEqual(report["events"][0]["reconciliation_status"], "MATCHED_EXPOSURE")
         self.assertEqual(report["events"][0]["exposure_counts"]["direct_equity"], 1)
 
     @patch("corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider.fetch_symbol")

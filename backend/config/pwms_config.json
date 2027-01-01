@@ -442,6 +442,9 @@
     "nse_max_response_bytes": 5000000,
     "nse_request_delay_seconds": 0.25,
     "nse_history_days": 365,
+    "yahoo_request_delay_seconds": 0.5,
+    "yahoo_max_symbols_per_run": 250,
+    "yahoo_announcement_days_ahead": 365,
     "daily_scheduler_enabled": true,
     "daily_run_time": "06:00"
   },

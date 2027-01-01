@@ -1,4 +1,4 @@
-"""Development-server automation for NSE corporate-action monitoring.
+"""Development-server automation for corporate-action monitoring.
 
 The daily scheduler is attached only to Django's runserver process. Production
 deployments should use an external process scheduler rather than an in-process
@@ -30,11 +30,11 @@ def _run_nse_scan(trigger):
     # This matters when a transaction upload completes during the daily scan.
     _scan_lock.acquire()
     try:
-        logger.info("Starting NSE corporate-action scan (trigger=%s).", trigger)
-        call_command("monitor_corporate_actions", source="nse")
-        logger.info("Completed NSE corporate-action scan (trigger=%s).", trigger)
+        logger.info("Starting corporate-action scan (trigger=%s).", trigger)
+        call_command("monitor_corporate_actions", source="all")
+        logger.info("Completed corporate-action scan (trigger=%s).", trigger)
     except Exception:
-        logger.exception("NSE corporate-action scan failed (trigger=%s).", trigger)
+        logger.exception("corporate-action scan failed (trigger=%s).", trigger)
     finally:
         _scan_lock.release()
 
@@ -70,7 +70,7 @@ def _daily_scheduler():
 
     now = timezone.localtime()
     logger.info(
-        "Daily NSE corporate-action scheduler started; configured run time is %s local time.",
+        "Daily corporate-action scheduler started; configured run time is %s local time.",
         configured_time,
     )
     # If the backend starts at or after 06:00, perform today's scan immediately

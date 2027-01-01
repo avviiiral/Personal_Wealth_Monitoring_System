@@ -226,6 +226,46 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(report["events"][0]["reconciliation_status"], "IDENTITY_REVIEW_REQUIRED")
         self.assertEqual(report["events"][0]["dividend_per_share"], "2.50")
 
+
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.HistoricalIdentityDiscoveryService.resolve_identifier")
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.YahooFinanceCorporateActionsProvider.fetch_symbol")
+    def test_yahoo_event_uses_only_verified_dated_isin_mapping(self, fetch_symbol, resolve_identifier):
+        asset = Asset.objects.create(
+            owner=self.user, name="Audit Direct Equity", category=AssetCategory.STOCK,
+            symbol="AUDIT", isin=self.isin,
+        )
+        Holding.objects.create(owner=self.user, asset=asset, quantity=Decimal("10"))
+        fetch_symbol.return_value = [{
+            "exchange": "NSE", "symbol": "AUDIT", "company_name": "Audit Direct Equity",
+            "purpose": "Historical cash dividend", "isin": "", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": "",
+            "action_type": "CASH_DIVIDEND", "ex_date": date(2026, 6, 1),
+            "record_date": None, "payment_date": None,
+            "dividend_per_share": Decimal("2.50"), "old_units": None, "new_units": None,
+            "status": "", "source_url": "https://finance.yahoo.com/quote/AUDIT.NS/",
+            "provider_origin": "historical_actions",
+        }]
+        mapping = type("Mapping", (), {"identifier_value": self.isin})()
+        resolve_identifier.side_effect = [
+            {"status": "MATCHED", "asset": asset, "mapping": object()},
+            {"status": "MATCHED", "asset": asset, "mapping": mapping},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = os.path.join(directory, "historical_identity_audit.json")
+            call_command(
+                "monitor_corporate_actions", "--source", "yahoo", "--since", "2026-01-01",
+                "--until", "2026-12-31", "--dry-run", "--report-json", report_path,
+                verbosity=0,
+            )
+            with open(report_path, encoding="utf-8") as report_file:
+                report = json.load(report_file)
+        self.assertEqual(resolve_identifier.call_count, 2)
+        self.assertEqual(resolve_identifier.call_args_list[0].kwargs["identifier_type"], "NSE_SYMBOL")
+        self.assertEqual(resolve_identifier.call_args_list[1].kwargs["identifier_type"], "ISIN")
+        self.assertEqual(report["events"][0]["historical_identity_status"], "MATCHED")
+        self.assertEqual(report["events"][0]["isin"], self.isin)
+        self.assertEqual(report["events"][0]["exposure_counts"]["direct_equity"], 1)
+
     @patch("corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider.fetch_symbol")
     def test_dry_run_json_report_does_not_mutate_database(self, fetch_symbol):
         asset = Asset.objects.create(

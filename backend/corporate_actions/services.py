@@ -177,7 +177,12 @@ def discover_symbol_name_candidates(*, action, user):
     else:
         assets = assets.filter(owner=user)
     if action.symbol:
-        symbol_matches = list(assets.filter(symbol__iexact=action.symbol.strip()).order_by("name", "id"))
+        symbol = action.symbol.strip().upper()
+        suffix = ".NS" if (action.exchange or "").upper() == "NSE" else ".BO" if (action.exchange or "").upper() == "BSE" else ""
+        symbol_values = {symbol}
+        if suffix:
+            symbol_values.add(symbol + suffix)
+        symbol_matches = list(assets.filter(symbol__in=symbol_values).order_by("name", "id"))
         if symbol_matches:
             return symbol_matches, "SYMBOL"
     if action.security_name:
@@ -224,7 +229,12 @@ def discover_exposures_and_reconcile(action):
         candidate_query = Asset.objects.filter(is_active=True, category="STOCK")
         identity_query = Q()
         if action.symbol:
-            identity_query |= Q(symbol__iexact=action.symbol.strip())
+            symbol = action.symbol.strip().upper()
+            suffix = ".NS" if (action.exchange or "").upper() == "NSE" else ".BO" if (action.exchange or "").upper() == "BSE" else ""
+            symbol_values = {symbol}
+            if suffix:
+                symbol_values.add(symbol + suffix)
+            identity_query |= Q(symbol__in=symbol_values)
         if action.security_name:
             identity_query |= Q(name__iexact=action.security_name.strip())
         candidate_query = candidate_query.filter(identity_query)

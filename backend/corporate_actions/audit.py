@@ -128,7 +128,13 @@ def build_event_audit(event, source, source_url, metadata):
     dividend = _decimal(event.get("dividend_per_share"))
     if dividend is None and action_type == "CASH_DIVIDEND":
         dividend = extract_dividend_amount(purpose)
-    old_units, new_units = extract_entitlement_ratio(purpose, action_type)
+    # Structured providers may supply an explicit, machine-readable ratio.
+    # Prefer it over parsing prose; fall back to the conservative exchange-text
+    # parser only when both values are not present and positive.
+    old_units = _decimal(event.get("old_units"))
+    new_units = _decimal(event.get("new_units"))
+    if old_units is None or new_units is None or old_units <= 0 or new_units <= 0:
+        old_units, new_units = extract_entitlement_ratio(purpose, action_type)
     reasons = []
     if not action_type:
         reasons.append("Corporate-action purpose is ambiguous or unsupported.")

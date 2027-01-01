@@ -1028,7 +1028,7 @@ Run from `backend/` with the virtual environment active. Use `python manage.py <
 | `mutual_funds` | `rebuild_mf_holdings`, `recalculate_mf_transactions`, `import_mf_nav`, `resolve_amfi_scheme`, `fetch_mf_underlying` | MF maintenance |
 | `mf_intelligence` | `sync_mf_intelligence` | CharlieAlpha sync (`--category`, `--plan Regular\|Direct\|Both`, `--force`, `--limit`, `--workers`, `--skip-nav`, `--skip-holdings`, `--skip-aum`, `--skip-benchmarks`, `--skip-cap-list`) |
 | `mf_intelligence` | `import_mf_cap_classification` | AMFI Large/Mid/Small cap list for MF Intelligence (downloads, or `--file`; `--force`) |
-| `corporate_actions` | `monitor_corporate_actions` | `--source nse\|feed\|filings\|both` (default `nse`), `--hours`, `--since`, `--until`, `--dry-run`, `--report-json` (dry run only) |
+| `corporate_actions` | `monitor_corporate_actions` | `--source nse\|feed\|filings\|both\|yahoo\|all` (default `nse`), `--hours`, `--since`, `--until`, `--dry-run`, `--report-json` (dry run only) |
 | `filing_intelligence` | `ingest_exchange_filings` | `--exchange nse\|bse` (repeatable; default both), `--hours` (default 24), `--dry-run` |
 | `filing_intelligence` | `diagnose_corporate_filings` | Read-only filing coverage diagnostics |
 | `portfolio_news` | `monitor_portfolio_news` | One news pass (`--loop` to repeat) |

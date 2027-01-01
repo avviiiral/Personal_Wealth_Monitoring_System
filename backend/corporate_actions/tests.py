@@ -275,9 +275,24 @@ class CorporateActionServiceTests(TestCase):
         self.assertEqual(split_transaction.transaction_type, TransactionType.SPLIT)
         self.assertEqual(split_transaction.quantity, Decimal("-90"))
         from portfolio.services.holding_engine import HoldingCalculationEngine
+        transactions = list(Transaction.objects.filter(asset=asset).order_by(
+            "transaction_date", "created_at", "id"
+        ))
         position = HoldingCalculationEngine.calculate_position(asset)
         self.assertEqual(position["quantity"], Decimal("10"))
         self.assertEqual(position["invested_value"], Decimal("10000"))
+
+        from portfolio.services.portfolio_position_engine import PortfolioPositionEngine
+        portfolio_position = PortfolioPositionEngine.calculate_position_from_transactions(transactions)
+        self.assertEqual(portfolio_position["quantity"], Decimal("10"))
+        self.assertEqual(portfolio_position["invested_value"], Decimal("10000"))
+
+        from portfolio.mis_report_service import MISReportService
+        mis_quantity, mis_invested = MISReportService._position_at(
+            transactions, date(2025, 12, 31), kind="asset"
+        )
+        self.assertEqual(mis_quantity, Decimal("10"))
+        self.assertEqual(mis_invested, Decimal("10000"))
 
     def test_approval_skips_existing_same_day_transaction_for_same_hierarchy(self):
         asset = Asset.objects.create(

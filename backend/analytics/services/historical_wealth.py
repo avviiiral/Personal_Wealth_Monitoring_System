@@ -116,15 +116,18 @@ class HistoricalWealthAnalytics:
             # number purely from a fee-accounting difference.
             position["invested_value"] += amount
 
-        elif transaction.transaction_type in (
-            TransactionType.BONUS,
-            TransactionType.SPLIT,
-        ):
-            # Matches HoldingCalculationEngine: extra shares, no extra cost.
-            # Without this the history understates value after a corporate
-            # action and its last point disagrees with today's holdings.
+        elif transaction.transaction_type == TransactionType.BONUS:
             if quantity > 0:
                 position["quantity"] += quantity
+
+        elif transaction.transaction_type == TransactionType.SPLIT:
+            # Signed SPLIT quantities represent forward additions or reverse
+            # split reductions; invested value remains unchanged.
+            if quantity != 0:
+                position["quantity"] += quantity
+                if position["quantity"] <= 0:
+                    position["quantity"] = HistoricalWealthAnalytics.ZERO
+                    position["invested_value"] = HistoricalWealthAnalytics.ZERO
 
         elif transaction.transaction_type == TransactionType.SELL:
             if (

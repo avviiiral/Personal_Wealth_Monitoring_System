@@ -69,6 +69,24 @@ class CorporateActionAuditParsingTests(TestCase):
         self.assertEqual(audit["validation_status"], "MANUAL_REVIEW")
         self.assertEqual(audit["isin"], "INE238A01026")
 
+    @patch("corporate_actions.audit.inspect_isin_exposures", return_value=(
+        {"direct_equity": [], "mutual_fund": [], "pms": []}, []
+    ))
+    def test_audit_uses_explicit_provider_ratio_for_reverse_split(self, inspect_exposures):
+        from corporate_actions.audit import build_event_audit
+        event = {
+            "action_type": "REVERSE_SPLIT", "source_isin": "", "isin": "",
+            "source_isin_required": True, "symbol": "EXAMPLE",
+            "ex_date": date(2026, 10, 1),
+            "old_units": Decimal("10"), "new_units": Decimal("1"),
+            "purpose": "Historical reverse stock split",
+        }
+        audit = build_event_audit(event, "YAHOO_FINANCE", "", {})
+        self.assertEqual(audit["old_units"], "10")
+        self.assertEqual(audit["new_units"], "1")
+        self.assertTrue(audit["identity_match_required"])
+        inspect_exposures.assert_called_once_with("")
+
     def test_duplicate_detection_uses_isin_type_and_ex_date(self):
         rows = [
             {"isin": "INE000A01000", "action_type": "CASH_DIVIDEND", "ex_date": "2026-06-01",

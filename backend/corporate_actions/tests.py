@@ -245,6 +245,40 @@ class CorporateActionServiceTests(TestCase):
         self.assertEqual(created_bonus.underlying, "Example Limited")
         self.assertEqual(created_bonus.advisors, "Advisor A")
 
+    def test_reverse_split_identity_approval_creates_signed_quantity_reduction(self):
+        asset = Asset.objects.create(
+            owner=self.user, name="Example Limited", category=AssetCategory.STOCK,
+            symbol="EXAMPLE", isin="INE000A01000",
+        )
+        Transaction.objects.create(
+            owner=self.user, asset=asset, transaction_type=TransactionType.BUY,
+            transaction_date=date(2025, 1, 1), quantity=Decimal("100"),
+            price_per_unit=Decimal("100"), amount=Decimal("10000"),
+            fees=Decimal("0"), family_name="Member A", portfolio="Direct Equity",
+            asset_class="Equity", sub_class="Listed Equity",
+            asset_name="Example Limited", underlying="Example Limited",
+        )
+        action = self.make_action(
+            isin="", symbol="EXAMPLE", action_type=CorporateActionType.REVERSE_SPLIT,
+            old_units=Decimal("10"), new_units=Decimal("1"),
+            status=CorporateActionStatus.PENDING,
+        )
+        discover_exposures_and_reconcile(action)
+        reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
+
+        approved = decide_missing_isin_reconciliation(
+            owner=self.user, reconciliation_id=reconciliation.id,
+            decision="APPROVE", asset_id=asset.id,
+        )
+
+        split_transaction = Transaction.objects.get(id=approved.matched_transaction_ids[0])
+        self.assertEqual(split_transaction.transaction_type, TransactionType.SPLIT)
+        self.assertEqual(split_transaction.quantity, Decimal("-90"))
+        from portfolio.services.holding_engine import HoldingCalculationEngine
+        position = HoldingCalculationEngine.calculate_position(asset)
+        self.assertEqual(position["quantity"], Decimal("10"))
+        self.assertEqual(position["invested_value"], Decimal("10000"))
+
     def test_approval_skips_existing_same_day_transaction_for_same_hierarchy(self):
         asset = Asset.objects.create(
             owner=self.user, name="Example Limited", category=AssetCategory.STOCK,

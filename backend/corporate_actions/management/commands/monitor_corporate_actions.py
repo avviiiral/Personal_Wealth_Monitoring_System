@@ -365,12 +365,21 @@ class Command(BaseCommand):
                 owners = set(direct_owner_ids) | set(mf_owner_ids) | set(member_ids)
             else:
                 # Derive only owners with exact symbol or exact name stock candidates.
+                event_symbol = str(event.get("symbol") or "").strip().upper()
+                exchange_suffix = (
+                    ".NS" if (event.get("exchange") or "").upper() == "NSE"
+                    else ".BO" if (event.get("exchange") or "").upper() == "BSE"
+                    else ""
+                )
+                symbol_candidates = {event_symbol} if event_symbol else set()
+                if event_symbol and exchange_suffix:
+                    symbol_candidates.add(event_symbol + exchange_suffix)
+                candidate_filter = Q(name__iexact=defaults["security_name"])
+                if symbol_candidates:
+                    candidate_filter |= Q(symbol__in=symbol_candidates)
                 candidate_assets = Asset.objects.filter(
                     is_active=True, category=AssetCategory.STOCK
-                ).filter(
-                    Q(symbol__iexact=event.get("symbol") or "") |
-                    Q(name__iexact=defaults["security_name"])
-                )
+                ).filter(candidate_filter)
                 owners = set(candidate_assets.exclude(owner__isnull=True).values_list("owner_id", flat=True))
                 family_ids = set(candidate_assets.exclude(family_id__isnull=True).values_list("family_id", flat=True))
                 member_ids = FamilyMembership.objects.filter(

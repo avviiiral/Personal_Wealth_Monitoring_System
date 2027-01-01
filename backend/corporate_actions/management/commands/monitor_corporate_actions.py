@@ -22,6 +22,7 @@ from corporate_actions.providers.nse import NseCorporateActionsProvider, normali
 from corporate_actions.providers.yahoo_finance import YahooFinanceCorporateActionsProvider, normalize_yahoo_symbol
 from filing_intelligence.models import Filing
 from investments.models import Asset, AssetCategory, AssetUnderlyingHolding, Holding
+from investments.services.historical_identity_discovery import HistoricalIdentityDiscoveryService
 from mutual_funds.models import MutualFundTransaction
 from mutual_funds.underlying_models import MutualFundUnderlying
 from users.models import FamilyMembership
@@ -264,6 +265,30 @@ class Command(BaseCommand):
 
         def persist_event(event, source_name, source_reference, metadata):
             nonlocal created, updated, matched, skipped
+            # Resolve by event-date evidence only. A missing, pending, conflicting,
+            # or undated mapping leaves identity unresolved; never derive an ISIN
+            # from current holdings or a current-only security master.
+            if event.get("source_isin_required") and not event.get("source_isin") and not event.get("isin"):
+                identity = HistoricalIdentityDiscoveryService.resolve_identifier(
+                    identifier_type="NSE_SYMBOL",
+                    value=event.get("symbol"),
+                    exchange=event.get("exchange") or "NSE",
+                    event_date=event.get("ex_date"),
+                )
+                if identity.get("status") == "MATCHED":
+                    historical_isin = HistoricalIdentityDiscoveryService.resolve_identifier(
+                        identifier_type="ISIN",
+                        value=identity["asset"].isin,
+                        exchange=event.get("exchange") or "NSE",
+                        event_date=event.get("ex_date"),
+                    ) if identity["asset"].isin else {"status": "UNRESOLVED"}
+                    if historical_isin.get("status") == "MATCHED" and historical_isin.get("asset").pk == identity["asset"].pk:
+                        event["historical_isin"] = historical_isin["mapping"].identifier_value
+                        event["historical_identity_status"] = "MATCHED"
+                    else:
+                        event["historical_identity_status"] = historical_isin.get("status", "UNRESOLVED")
+                else:
+                    event["historical_identity_status"] = identity.get("status", "UNRESOLVED")
             audit = build_event_audit(event, source_name, source_reference, metadata)
             audit_events.append(audit)
             if (metadata or {}).get("skip_persist"):

@@ -6,6 +6,9 @@ import pandas as pd
 from django.test import SimpleTestCase
 
 from corporate_actions.models import CorporateActionType
+from corporate_actions.audit import extract_dividend_amount, extract_entitlement_ratio
+from corporate_actions.reconciliation import match_yahoo_event_to_nse
+
 from corporate_actions.providers.yahoo_finance import (
     YahooFinanceCorporateActionsProvider,
     normalize_yahoo_symbol,
@@ -142,3 +145,78 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
 
         with self.assertRaisesRegex(RuntimeError, "returned no corporate actions"):
             provider.fetch_symbol("ABC", date(2026, 1, 1), date(2026, 12, 31))
+
+    def test_unclassified_yahoo_ratio_is_corroborated_as_nse_bonus(self):
+        nse_record = {
+            "symbol": "TRENT",
+            "ex_date": date(2026, 6, 4),
+            "purpose": "Bonus issue in the ratio of 1:2",
+            "company_name": "Trent Limited",
+        }
+        yahoo_event = {
+            "symbol": "TRENT",
+            "ex_date": date(2026, 6, 4),
+            "action_type": None,
+            "unclassified_ratio": Decimal("1.5"),
+        }
+        result = match_yahoo_event_to_nse(
+            yahoo_event, [nse_record],
+            classify_action=lambda purpose: CorporateActionType.BONUS if "bonus" in purpose.lower() else None,
+            extract_ratio=extract_entitlement_ratio,
+            extract_dividend=extract_dividend_amount,
+        )
+        self.assertEqual(result["status"], "CORROBORATED")
+        self.assertIs(result["matched_record"], nse_record)
+
+    def test_yahoo_event_with_different_nse_ratio_is_not_corroborated(self):
+        nse_record = {
+            "symbol": "ABC",
+            "ex_date": date(2026, 6, 4),
+            "purpose": "Stock split from Rs. 10 to Rs. 5",
+        }
+        yahoo_event = {
+            "symbol": "ABC",
+            "ex_date": date(2026, 6, 4),
+            "action_type": CorporateActionType.STOCK_SPLIT,
+            "old_units": Decimal("1"),
+            "new_units": Decimal("3"),
+        }
+        result = match_yahoo_event_to_nse(
+            yahoo_event, [nse_record],
+            classify_action=lambda purpose: CorporateActionType.STOCK_SPLIT if "split" in purpose.lower() else None,
+            extract_ratio=extract_entitlement_ratio,
+            extract_dividend=extract_dividend_amount,
+        )
+        self.assertEqual(result["status"], "NSE_CONFLICT")
+        self.assertIsNone(result["matched_record"])
+
+    def test_same_date_without_matching_nse_action_type_is_conflict(self):
+        nse_record = {
+            "symbol": "ABC",
+            "ex_date": date(2026, 6, 4),
+            "purpose": "Interim dividend of Rs. 2 per share",
+        }
+        yahoo_event = {
+            "symbol": "ABC",
+            "ex_date": date(2026, 6, 4),
+            "action_type": CorporateActionType.STOCK_SPLIT,
+            "old_units": Decimal("1"),
+            "new_units": Decimal("2"),
+        }
+        result = match_yahoo_event_to_nse(
+            yahoo_event, [nse_record],
+            classify_action=lambda purpose: CorporateActionType.CASH_DIVIDEND if "dividend" in purpose.lower() else None,
+            extract_ratio=extract_entitlement_ratio,
+            extract_dividend=extract_dividend_amount,
+        )
+        self.assertEqual(result["status"], "NSE_CONFLICT")
+
+    def test_yahoo_event_without_same_nse_symbol_and_ex_date_is_not_checked(self):
+        result = match_yahoo_event_to_nse(
+            {"symbol": "ABC", "ex_date": date(2026, 6, 4), "action_type": CorporateActionType.CASH_DIVIDEND},
+            [],
+            classify_action=lambda purpose: None,
+            extract_ratio=extract_entitlement_ratio,
+            extract_dividend=extract_dividend_amount,
+        )
+        self.assertEqual(result["status"], "NO_NSE_MATCH")

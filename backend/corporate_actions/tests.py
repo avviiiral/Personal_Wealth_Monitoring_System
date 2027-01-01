@@ -13,7 +13,8 @@ from .models import (
 )
 from .services import quantity_multiplier, resolve_corporate_action_candidates, discover_exposures_and_reconcile, decide_missing_isin_reconciliation, discover_symbol_name_candidates
 from .management.commands.monitor_corporate_actions import (
-    build_symbol_isin_map, classify_filing, classify_exchange_action, extract_event_dates,
+    build_symbol_isin_map, candidate_assets_for_event, classify_filing,
+    classify_exchange_action, extract_event_dates,
 )
 from .providers.nse import normalize_nse_action, normalize_nse_symbol
 from users.models import FamilyGroup, FamilyMembership, Role
@@ -42,6 +43,17 @@ class CorporateActionServiceTests(TestCase):
         }
         values.update(overrides)
         return CorporateAction.objects.create(**values)
+
+    def test_yahoo_base_symbol_matches_exchange_suffixed_asset_symbol(self):
+        asset = Asset.objects.create(
+            owner=self.user, name="ICICI Bank Limited",
+            category=AssetCategory.STOCK, symbol="ICICIBANK.NS",
+        )
+        candidates = candidate_assets_for_event(
+            {"symbol": "ICICIBANK", "exchange": "NSE"},
+            "ICICI Bank Limited",
+        )
+        self.assertEqual(list(candidates.values_list("id", flat=True)), [asset.id])
 
     def test_confirmed_split_multiplier_only_applies_after_transaction_date(self):
         self.make_action()

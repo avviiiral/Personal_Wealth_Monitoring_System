@@ -1,0 +1,109 @@
+from datetime import date
+from decimal import Decimal
+from unittest.mock import Mock
+
+import pandas as pd
+from django.test import SimpleTestCase
+
+from corporate_actions.models import CorporateActionType
+from corporate_actions.providers.yahoo_finance import (
+    YahooFinanceCorporateActionsProvider,
+    normalize_yahoo_symbol,
+)
+
+
+class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
+    def test_normalizes_symbols_without_overwriting_exchange_suffix(self):
+        self.assertEqual(normalize_yahoo_symbol("reliance"), "RELIANCE.NS")
+        self.assertEqual(normalize_yahoo_symbol("reliance.ns"), "RELIANCE.NS")
+        self.assertEqual(normalize_yahoo_symbol("500325.BO"), "500325.BO")
+        self.assertEqual(normalize_yahoo_symbol(""), "")
+
+    def test_fetches_historical_dividend_and_split_actions(self):
+        ticker = Mock()
+        ticker.get_actions.return_value = pd.DataFrame(
+            {
+                "Dividends": [2.5, 0.0],
+                "Stock Splits": [0.0, 2.0],
+            },
+            index=pd.to_datetime(["2026-06-01", "2026-07-01"]),
+        )
+        ticker.get_corporate_actions.return_value = pd.DataFrame()
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        events = provider.fetch_symbol("RELIANCE.NS", date(2026, 1, 1), date(2026, 12, 31))
+
+        self.assertEqual(len(events), 2)
+        dividend = next(row for row in events if row["action_type"] == CorporateActionType.CASH_DIVIDEND)
+        split = next(row for row in events if row["action_type"] == CorporateActionType.STOCK_SPLIT)
+        self.assertEqual(dividend["dividend_per_share"], Decimal("2.5"))
+        self.assertEqual(dividend["ex_date"], date(2026, 6, 1))
+        self.assertEqual(split["old_units"], Decimal("1"))
+        self.assertEqual(split["new_units"], Decimal("2"))
+        self.assertEqual(split["isin"], "")
+        self.assertTrue(split["source_isin_required"])
+        ticker.get_actions.assert_called_once_with(period="max")
+        ticker.get_corporate_actions.assert_called_once_with()
+
+    def test_announced_actions_are_included_and_preferred_for_duplicate_date(self):
+        ticker = Mock()
+        ticker.get_actions.return_value = pd.DataFrame(
+            {"Dividends": [1.0], "Stock Splits": [0.0]},
+            index=pd.to_datetime(["2026-08-01"]),
+        )
+        ticker.get_corporate_actions.return_value = pd.DataFrame(
+            {
+                "Type": ["Dividend", "Bonus"],
+                "Amount": [1.5, None],
+                "Ratio": [None, "1:2"],
+                "Description": ["Interim dividend", "Bonus issue"],
+            },
+            index=pd.to_datetime(["2026-08-01", "2026-09-01"]),
+        )
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        events = provider.fetch_symbol("TCS", date(2026, 1, 1), date(2027, 1, 1))
+
+        dividend = next(row for row in events if row["action_type"] == CorporateActionType.CASH_DIVIDEND)
+        bonus = next(row for row in events if row["action_type"] == CorporateActionType.BONUS)
+        self.assertEqual(dividend["dividend_per_share"], Decimal("1.5"))
+        self.assertEqual(bonus["old_units"], Decimal("1"))
+        self.assertEqual(bonus["new_units"], Decimal("2"))
+        self.assertEqual(bonus["ex_date"], date(2026, 9, 1))
+
+    def test_reverse_split_is_classified_from_ratio_below_one(self):
+        ticker = Mock()
+        ticker.get_actions.return_value = pd.DataFrame(
+            {"Dividends": [0.0], "Stock Splits": [0.1]},
+            index=pd.to_datetime(["2026-10-01"]),
+        )
+        ticker.get_corporate_actions.return_value = pd.DataFrame()
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        events = provider.fetch_symbol("ABC", date(2026, 1, 1), date(2026, 12, 31))
+
+        self.assertEqual(events[0]["action_type"], CorporateActionType.REVERSE_SPLIT)
+        self.assertEqual(events[0]["new_units"], Decimal("0.1"))
+
+    def test_filters_out_of_range_events(self):
+        ticker = Mock()
+        ticker.get_actions.return_value = pd.DataFrame(
+            {"Dividends": [1.0], "Stock Splits": [0.0]},
+            index=pd.to_datetime(["2025-12-31"]),
+        )
+        ticker.get_corporate_actions.return_value = pd.DataFrame()
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        self.assertEqual(
+            provider.fetch_symbol("ABC", date(2026, 1, 1), date(2026, 12, 31)),
+            [],
+        )
+
+    def test_provider_failure_is_reported_when_both_sources_fail(self):
+        ticker = Mock()
+        ticker.get_actions.side_effect = RuntimeError("history unavailable")
+        ticker.get_corporate_actions.side_effect = RuntimeError("announced feed unavailable")
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        with self.assertRaisesRegex(RuntimeError, "returned no corporate actions"):
+            provider.fetch_symbol("ABC", date(2026, 1, 1), date(2026, 12, 31))

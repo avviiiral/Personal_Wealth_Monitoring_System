@@ -611,7 +611,9 @@ def decide_missing_isin_reconciliation(*, owner, reconciliation_id, decision, as
                     price = Decimal("0")
                     amount = Decimal("0")
 
-                if transaction_quantity <= 0:
+                if transaction_quantity == 0:
+                    continue
+                if transaction_type != TransactionType.SPLIT and transaction_quantity < 0:
                     continue
 
                 bucket_identity = "|".join(str(value) for value in bucket)

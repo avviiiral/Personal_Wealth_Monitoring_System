@@ -11,7 +11,3 @@ os.environ.setdefault("SECRET_KEY", "pwms-pytest-only-secret-key-not-for-product
 from .settings import *  # noqa: F403,E402
 
 DEBUG = True
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY",
-    "pwms-pytest-only-secret-key-not-for-production",
-)

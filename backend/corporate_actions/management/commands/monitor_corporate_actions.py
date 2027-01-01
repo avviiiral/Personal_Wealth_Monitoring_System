@@ -337,7 +337,6 @@ class Command(BaseCommand):
                 owners = set(direct_owner_ids) | set(mf_owner_ids) | set(member_ids)
             else:
                 # Derive only owners with exact symbol or exact name stock candidates.
-                from django.db.models import Q
                 candidate_assets = Asset.objects.filter(
                     is_active=True, category=AssetCategory.STOCK
                 ).filter(

@@ -467,10 +467,28 @@ If Yahoo Finance or AMFI has no quote for an asset, use **Settings → Logs → 
 | Portfolio News monitor, then exchange filings                        | 10 s after start, then every 180 s (`NEWS_MONITOR_INTERVAL`)   |
 | Post-import refresh                                                  | right after an import from the UI commits                      |
 | Watch List universe and benchmarks                                   | at start, then daily from 06:00 IST (`runserver` only)         |
-| Corporate-action scan (NSE)                                          | daily at 06:00 (`runserver` only)                              |
+| Corporate-action scan (NSE, configured feed, filings and Yahoo)      | daily at 06:00 (`runserver` only)                              |
 | MF Intelligence sync                                                 | daily at 05:30, **only if** enabled in `pwms_config.json` (§8.3) |
 
 The full list, with the matching manual commands, is in [commands.md](./commands.md#background-schedulers-read-this-first).
+
+### Corporate-action provider commands
+
+Run these from `backend/`:
+
+```powershell
+# Inspect Yahoo actions for held stocks without writing to the database
+python manage.py monitor_corporate_actions --source yahoo --since 2026-01-01 --until 2027-01-01 --dry-run --report-json yahoo-actions-audit.json
+
+# Scan NSE, the configured exchange feed (if configured), stored filings and Yahoo
+python manage.py monitor_corporate_actions --source all --dry-run --report-json all-actions-audit.json
+
+# Persist pending events after reviewing the dry-run report
+python manage.py monitor_corporate_actions --source yahoo
+```
+
+Yahoo ingestion is enabled by default through `corporate_actions.yahoo_enabled` in `config/pwms_config.json`. It scans held listed equities only, applies a configurable request delay and symbol cap, and looks ahead for announced ex-dates. Yahoo does not reliably provide source ISINs; imported Yahoo events therefore require explicit security-identity approval in the Corporate Actions page. They remain pending until the normal review process is completed. Yahoo data is supplementary and should not replace exchange records.
+
 
 **Watch them work.** The `backend/logs/` folder is created automatically, with one rotating log per area: `application.log`, `errors.log`, `price_updates.log`, `news.log`, `filings.log`, `mutual_funds.log`, `watchlist.log`, `portfolio.log`, `transactions.log`, `imports.log` and `authentication.log`.
 

@@ -210,7 +210,13 @@ class YahooFinanceCorporateActionsProvider:
                 f"Yahoo Finance returned no corporate actions for {yahoo_symbol}; "
                 + " | ".join(errors)
             )
-        return sorted(events.values(), key=lambda item: (item["ex_date"], item["action_type"]))
+        return sorted(
+            events.values(),
+            key=lambda item: (
+                item["ex_date"],
+                str(item.get("action_type") or "UNCLASSIFIED"),
+            ),
+        )
 
     @staticmethod
     def _event(symbol, event_date, action_type, amount=None, ratio=None, description="", origin=""):

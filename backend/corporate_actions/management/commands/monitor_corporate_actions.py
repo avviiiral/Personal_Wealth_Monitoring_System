@@ -351,8 +351,6 @@ class Command(BaseCommand):
             if options["dry_run"]:
                 if isin:
                     matched += sum(len(audit["exposures"][key]) for key in ("direct_equity", "mutual_fund", "pms"))
-                else:
-                    # Identity candidates are informational, not verified exposures.
                 created += 1
                 return
 

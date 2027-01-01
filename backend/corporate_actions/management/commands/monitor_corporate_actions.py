@@ -260,7 +260,7 @@ class Command(BaseCommand):
                     time_module.sleep(delay)
 
         User = get_user_model()
-        created = updated = matched = skipped = 0
+        created = updated = matched = skipped = identity_candidate_matches = 0
         audit_events = []
 
         def persist_event(event, source_name, source_reference, metadata):
@@ -352,14 +352,8 @@ class Command(BaseCommand):
                 if isin:
                     matched += sum(len(audit["exposures"][key]) for key in ("direct_equity", "mutual_fund", "pms"))
                 else:
-                    # Read-only candidate inspection. Never invoke write reconciliation in dry-run.
-                    candidates = Asset.objects.filter(
-                        is_active=True, category=AssetCategory.STOCK
-                    ).filter(
-                        Q(symbol__iexact=event.get("symbol") or "")
-                        | Q(name__iexact=defaults["security_name"])
-                    ).distinct()
-                    matched += candidates.count()
+                    # Identity candidates are informational, not verified exposures.
+                    identity_candidate_matches += audit.get("identity_candidate_count", 0)
                 created += 1
                 return
 
@@ -519,7 +513,10 @@ class Command(BaseCommand):
                     "yahoo_records": len(yahoo_records), "yahoo_fetch_errors": yahoo_fetch_errors,
                     "filings": len(filings), "audit_records": len(audit_events),
                     "matched_exposures": sum(1 for item in audit_events if item.get("reconciliation_status") == "MATCHED_EXPOSURE"),
-                    "exposure_rows": matched, "skipped": skipped,
+                    "exposure_rows": matched,
+                    "identity_candidate_rows": sum(item.get("identity_candidate_count", 0) for item in audit_events),
+                    "identity_events_with_candidates": sum(1 for item in audit_events if item.get("identity_candidate_count", 0)),
+                    "skipped": skipped,
                     "duplicate_events": sum(1 for item in audit_events if item.get("duplicate_of")),
                 },
                 "events": audit_events,
@@ -535,5 +532,5 @@ class Command(BaseCommand):
             f"feed_scanned={len(source_records)}, yahoo_symbols={len(yahoo_symbols)}, "
             f"yahoo_scanned={len(yahoo_records)}, yahoo_fetch_errors={yahoo_fetch_errors}, "
             f"filings_scanned={len(filings)}, created={created}, updated={updated}, "
-            f"exposures={matched}, skipped={skipped}, dry_run={options['dry_run']}"
+            f"exposures={matched}, identity_candidates={identity_candidate_matches}, skipped={skipped}, dry_run={options['dry_run']}"
         ))

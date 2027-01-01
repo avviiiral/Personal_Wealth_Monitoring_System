@@ -17,6 +17,7 @@ from corporate_actions.services import reconcile_action_for_all_users
 from corporate_actions.audit import build_event_audit, mark_duplicate_events
 from corporate_actions.providers.exchange import ConfiguredCorporateActionsProvider
 from corporate_actions.providers.nse import NseCorporateActionsProvider, normalize_nse_symbol
+from corporate_actions.providers.yahoo_finance import YahooFinanceCorporateActionsProvider, normalize_yahoo_symbol
 from filing_intelligence.models import Filing
 from investments.models import Asset, AssetCategory, AssetUnderlyingHolding, Holding
 from mutual_funds.models import MutualFundTransaction
@@ -137,7 +138,7 @@ class Command(BaseCommand):
         parser.add_argument("--hours", type=int, default=None)
         parser.add_argument("--since", type=str, default=None)
         parser.add_argument("--until", type=str, default=None)
-        parser.add_argument("--source", choices=("nse", "feed", "filings", "both"), default="nse")
+        parser.add_argument("--source", choices=("nse", "feed", "filings", "both", "yahoo", "all"), default="nse", help="Provider selection; 'all' includes NSE, configured feed, filings and Yahoo Finance.")
         parser.add_argument("--dry-run", action="store_true")
         parser.add_argument("--report-json", type=str, default=None, help="Write the reconciliation audit as machine-readable JSON.")
 
@@ -161,10 +162,13 @@ class Command(BaseCommand):
         range_start = since or (timezone.localdate() - timedelta(days=max(1, (hours + 23) // 24)))
         range_end = until or timezone.localdate()
         source_records = []
+        yahoo_records = []
+        yahoo_symbols = set()
+        yahoo_fetch_errors = 0
         nse_fetch_errors = 0
         nse_records = []
         nse_symbols = set()
-        if options["source"] in {"nse", "both"}:
+        if options["source"] in {"nse", "both", "all"}:
             nse_range_start = since or (timezone.localdate() - timedelta(days=int(cfg.get("nse_history_days", 365))))
             held_assets = list(Asset.objects.filter(
                 is_active=True,
@@ -192,7 +196,7 @@ class Command(BaseCommand):
                         logger.warning("NSE corporate-actions fetch failed for %s: %s", symbol, exc)
                         nse_fetch_errors += 1
 
-        if options["source"] in {"feed", "both"} and cfg.get("feed_url"):
+        if options["source"] in {"feed", "both", "all"} and cfg.get("feed_url"):
             provider = ConfiguredCorporateActionsProvider(
                 cfg["feed_url"], timeout_seconds=cfg.get("feed_timeout_seconds", 30),
                 max_response_bytes=cfg.get("feed_max_response_bytes", 10000000),
@@ -206,7 +210,48 @@ class Command(BaseCommand):
             filing_qs = filing_qs.filter(published_at__lt=timezone.make_aware(datetime.combine(until + timedelta(days=1), time.min)))
         if not since and not until:
             filing_qs = filing_qs.filter(published_at__gte=timezone.now() - timedelta(hours=hours))
-        filings = list(filing_qs.order_by("-published_at")[:int(cfg.get("max_events_per_run", 500))]) if options["source"] in {"filings", "both"} else []
+        filings = list(filing_qs.order_by("-published_at")[:int(cfg.get("max_events_per_run", 500))]) if options["source"] in {"filings", "both", "all"} else []
+
+        if options["source"] in {"yahoo", "all"}:
+            # Limit Yahoo requests to currently held listed equities. Yahoo is
+            # supplementary and has no dependable source ISIN for every event.
+            yahoo_assets = list(Asset.objects.filter(
+                is_active=True,
+                category=AssetCategory.STOCK,
+                symbol__isnull=False,
+                symbol__gt="",
+                holding__quantity__gt=0,
+            ).distinct().order_by("symbol", "id"))
+            yahoo_symbols = {
+                normalize_yahoo_symbol(asset.symbol)
+                for asset in yahoo_assets
+                if asset.symbol and asset.symbol.strip()
+            }
+            max_symbols = max(1, int(cfg.get("yahoo_max_symbols_per_run", 250)))
+            selected_symbols = sorted(yahoo_symbols)[:max_symbols]
+            if len(yahoo_symbols) > max_symbols:
+                logger.warning(
+                    "Yahoo corporate-actions scan limited to %s of %s held symbols; "
+                    "increase corporate_actions.yahoo_max_symbols_per_run to scan more.",
+                    max_symbols, len(yahoo_symbols),
+                )
+            yahoo_provider = YahooFinanceCorporateActionsProvider()
+            yahoo_since = since or range_start
+            yahoo_until = until or (
+                timezone.localdate() + timedelta(days=max(0, int(cfg.get("yahoo_announcement_days_ahead", 365))))
+            )
+            for yahoo_symbol in selected_symbols:
+                try:
+                    yahoo_records.extend(
+                        yahoo_provider.fetch_symbol(yahoo_symbol, yahoo_since, yahoo_until)
+                    )
+                except Exception as exc:
+                    logger.warning("Yahoo corporate-actions fetch failed for %s: %s", yahoo_symbol, exc)
+                    yahoo_fetch_errors += 1
+                delay = max(0.0, float(cfg.get("yahoo_request_delay_seconds", 0.5)))
+                if delay:
+                    import time as time_module
+                    time_module.sleep(delay)
 
         User = get_user_model()
         created = updated = matched = skipped = 0
@@ -358,6 +403,29 @@ class Command(BaseCommand):
                  "book_closure_end": record.get("book_closure_end").isoformat() if record.get("book_closure_end") else None,
                  "event_status": record.get("status"), "event_dates_verified": True},
             )
+        for record in yahoo_records:
+            event = {
+                **record,
+                "source_isin": "",
+                "isin": "",
+                "source_isin_required": True,
+                "resolved_isin": "",
+            }
+            persist_event(
+                event,
+                "YAHOO_FINANCE",
+                record.get("source_url", ""),
+                {
+                    "provider": "yfinance",
+                    "provider_origin": record.get("provider_origin"),
+                    "purpose": record.get("purpose"),
+                    "event_dates_verified": False,
+                    "source_isin_available": False,
+                    "identity_match_required": True,
+                    "data_quality": "SUPPLEMENTARY_UNVERIFIED_EXCHANGE_SOURCE",
+                },
+            )
+
         for filing in filings:
             action_type, dates = classify_filing(filing), extract_event_dates(filing)
             if not action_type or not filing.isin or "ex_date" not in dates:
@@ -372,7 +440,7 @@ class Command(BaseCommand):
                            "filing_subject": filing.subject, "filing_type": filing.filing_type,
                            "event_dates_verified": True})
 
-        scanned = len(nse_records) + len(source_records) + len(filings)
+        scanned = len(nse_records) + len(source_records) + len(yahoo_records) + len(filings)
         mark_duplicate_events(audit_events)
         if options.get("report_json"):
             report = {
@@ -383,7 +451,8 @@ class Command(BaseCommand):
                 "date_range": {"since": since.isoformat() if since else None, "until": until.isoformat() if until else None},
                 "summary": {
                     "scanned": scanned, "nse_symbols": len(nse_symbols), "nse_records": len(nse_records),
-                    "nse_fetch_errors": nse_fetch_errors, "feed_records": len(source_records),
+                    "nse_fetch_errors": nse_fetch_errors, "feed_records": len(source_records), "yahoo_symbols": len(yahoo_symbols),
+                    "yahoo_records": len(yahoo_records), "yahoo_fetch_errors": yahoo_fetch_errors,
                     "filings": len(filings), "audit_records": len(audit_events),
                     "matched_exposures": sum(1 for item in audit_events if item.get("reconciliation_status") == "MATCHED_EXPOSURE"),
                     "exposure_rows": matched, "skipped": skipped,
@@ -399,6 +468,8 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"Corporate action scan: scanned={scanned}, nse_symbols={len(nse_symbols)}, nse_scanned={len(nse_records)}, nse_fetch_errors={nse_fetch_errors}, "
-            f"feed_scanned={len(source_records)}, filings_scanned={len(filings)}, created={created}, updated={updated}, "
+            f"feed_scanned={len(source_records)}, yahoo_symbols={len(yahoo_symbols)}, "
+            f"yahoo_scanned={len(yahoo_records)}, yahoo_fetch_errors={yahoo_fetch_errors}, "
+            f"filings_scanned={len(filings)}, created={created}, updated={updated}, "
             f"exposures={matched}, skipped={skipped}, dry_run={options['dry_run']}"
         ))

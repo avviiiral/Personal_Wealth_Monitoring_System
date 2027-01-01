@@ -110,7 +110,9 @@ class CorporateActionAuditParsingTests(TestCase):
             "dividend_per_share": "1.50",
             "historical_identity_status": "UNRESOLVED",
         }
-        with patch("corporate_actions.audit.inspect_isin_exposures") as inspect:
+        with patch("corporate_actions.audit.inspect_isin_exposures", return_value=(
+            {"direct_equity": [], "mutual_fund": [], "pms": []}, []
+        )) as inspect:
             audit = build_event_audit(event, "NSE_CORPORATE_ACTIONS", "", {})
         inspect.assert_called_once_with("")
         self.assertIsNone(audit["isin"])

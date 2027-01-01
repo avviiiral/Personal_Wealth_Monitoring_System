@@ -24,7 +24,7 @@ _scheduler_started = False
 _scheduler_guard = threading.Lock()
 
 
-def _run_nse_scan(trigger):
+def _run_corporate_actions_scan(trigger):
     """Run the existing idempotent monitor command without blocking an API request."""
     # Serialize scans, but queue later triggers instead of dropping them.
     # This matters when a transaction upload completes during the daily scan.
@@ -44,7 +44,7 @@ def trigger_scan_after_transaction_import(imported_count):
     if not imported_count:
         return False
     thread = threading.Thread(
-        target=_run_nse_scan,
+        target=_run_corporate_actions_scan,
         args=("transaction_import",),
         name="pwms-corporate-actions-upload-scan",
         daemon=True,
@@ -76,14 +76,14 @@ def _daily_scheduler():
     # If the backend starts at or after 06:00, perform today's scan immediately
     # instead of silently postponing it until tomorrow.
     if now.time().replace(tzinfo=None) >= run_time:
-        _run_nse_scan("server_start_catchup")
+        _run_corporate_actions_scan("server_start_catchup")
 
     while True:
         now = timezone.localtime()
         target = _next_daily_run(now, run_time)
         wait_seconds = max(1, (target - now).total_seconds())
         time.sleep(wait_seconds)
-        _run_nse_scan("daily_06_00")
+        _run_corporate_actions_scan("daily_06_00")
 
 
 def start_daily_scheduler():

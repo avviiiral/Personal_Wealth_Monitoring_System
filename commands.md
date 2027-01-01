@@ -149,6 +149,8 @@ Every command you can run for the Personal Wealth Monitoring System, taken from 
 | Command | What it does |
 | --- | --- |
 | `python manage.py monitor_corporate_actions` | Fetches NSE corporate actions for held stocks and creates review items |
+| `python manage.py monitor_corporate_actions --source yahoo` | Fetches Yahoo historical and announced actions for held listed equities |
+| `python manage.py monitor_corporate_actions --source all` | Runs NSE, configured feed, stored filings and Yahoo Finance |
 | `python manage.py monitor_corporate_actions --dry-run --report-json <path>` | Audits what would be created without writing anything |
 
 ### 1.11 Watch List and AI
@@ -214,7 +216,7 @@ The schedulers start from each app's `AppConfig.ready()` (rules in `config/sched
 | MF underlying disclosures | 15 s after start, then daily at 06:00 IST | `fetch_mf_underlying` |
 | Portfolio News | 10 s after start, then every `NEWS_MONITOR_INTERVAL` (180 s) | `monitor_portfolio_news`, then `ingest_exchange_filings` |
 | Watch List | Benchmark bootstrap at start, first refresh at the next 06:00 IST, then 24 h after each run (runserver only) | `refresh_watchlist` plus benchmark history |
-| Corporate actions | Daily at `corporate_actions.daily_run_time` (06:00), catch-up if started later (runserver only) | `monitor_corporate_actions --source nse` |
+| Corporate actions | Daily at `corporate_actions.daily_run_time` (06:00), catch-up if started later (runserver only) | `monitor_corporate_actions --source all` |
 | MF Intelligence | Daily at `mf_intelligence.auto_sync_time` (05:30), **only if** `mf_intelligence.auto_sync_enabled` is `true` (default `false`) | `sync_mf_intelligence` |
 
 On PostgreSQL, `update_market_prices`, `run_scheduled_refresh` and the market-price scheduler share the advisory lock `pwms_refresh_pipeline`, and the Investment AMFI scheduler uses `pwms_investment_amfi_refresh`. If another process already holds the lock, the command returns straight away without doing anything and without printing a message. On SQLite the lock does nothing.
@@ -788,6 +790,8 @@ Generates a new P-256 VAPID key pair and prints three lines for `backend/.env`: 
 
 ```bash
 python manage.py monitor_corporate_actions                                  # NSE, held stocks
+python manage.py monitor_corporate_actions --source yahoo --since 2026-01-01 --until 2027-01-01 --dry-run --report-json yahoo-audit.json
+python manage.py monitor_corporate_actions --source all --dry-run --report-json all-audit.json
 python manage.py monitor_corporate_actions --source both --hours 72
 python manage.py monitor_corporate_actions --since 2026-01-01 --until 2026-03-31
 python manage.py monitor_corporate_actions --dry-run --report-json audit.json
@@ -798,16 +802,19 @@ python manage.py monitor_corporate_actions --dry-run --report-json audit.json
 | `--source nse` (default) | Queries NSE's corporate-actions data once per held NSE stock symbol, for `nse_history_days` (365) or from `--since`. |
 | `--source feed` | Reads `corporate_actions.feed_url` from `pwms_config.json`. Fails if it is not set. |
 | `--source filings` | Derives actions from stored exchange filings. |
-| `--source both` | NSE, the feed (when configured) and filings. |
+| `--source both` | NSE, the feed (when configured) and filings; preserves the pre-existing behaviour. |
+| `--source yahoo` | Fetches historical dividends/splits and announced Yahoo corporate actions for currently held listed stocks. Yahoo is supplementary and does not provide a dependable source ISIN for every event. |
+| `--source all` | Runs NSE, the configured feed (if present), stored filings and Yahoo Finance. Used by the automatic scan. |
 | `--hours N` | Look-back for feed and filings. Default `lookback_hours` (168). |
 | `--since`, `--until` | Explicit `YYYY-MM-DD` range. Cannot be combined with `--hours`. |
 | `--dry-run` | Builds and prints the audit without writing. |
 | `--report-json PATH` | Writes the audit as JSON. Allowed only with `--dry-run`. |
 
-- Recognised actions (split, bonus, dividend, rights, merger, demerger, buyback, consolidation) with an ex-date are saved as `CorporateAction` rows with status `PENDING`. Each is matched by exact ISIN to direct, mutual-fund-underlying and PMS-underlying exposures, and a review notification is created per user.
-- Nothing in the portfolio changes until a user approves the item on the **Corporate Actions** page. Approval creates `BONUS`, `SPLIT` or `DIVIDEND` transactions.
-- Set `corporate_actions.enabled` to `false` to make the command a no-op.
-- Also runs automatically: after each UI import, daily at 06:00 under `runserver`, and as the last step of `run_scheduled_refresh`.
+- Recognised events with a valid ex-date are saved as `CorporateAction` rows with status `PENDING`. Exchange sources are matched by exact ISIN to direct, mutual-fund-underlying and PMS-underlying exposures.
+- Yahoo is a supplementary, unofficial data source. It can provide historical dividends/splits and announced dividend/split/bonus actions, but coverage of rights issues, mergers, demergers and buybacks is not dependable. Yahoo events are never assigned an ISIN by copying a portfolio mapping; exact symbol candidates require explicit identity approval.
+- Nothing in the portfolio changes until the user approves the event on the **Corporate Actions** page. Approval creates the supported `BONUS`, `SPLIT` or `DIVIDEND` transactions.
+- Set `corporate_actions.enabled` to `false` to disable the monitor, or `corporate_actions.yahoo_enabled` to `false` to disable Yahoo ingestion. `yahoo_request_delay_seconds`, `yahoo_max_symbols_per_run` and `yahoo_announcement_days_ahead` control request pacing and coverage.
+- Also runs automatically: after each UI import, daily at 06:00 under `runserver`, and as the last step of `run_scheduled_refresh`, using `--source all`.
 
 ---
 

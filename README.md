@@ -510,7 +510,7 @@ ETFs stay on market-price routing even when their ISIN also appears in the AMFI 
 
 ```mermaid
 flowchart TD
-    S["NSE scan: scheduled, after import, or command"] --> A["CorporateAction rows"]
+    S["Multi-provider scan: scheduled, after import, or command"] --> A["CorporateAction rows"]
     A --> E["Exposure discovery by exact ISIN: direct, MF underlying, PMS underlying"]
     E --> REC["CorporateActionReconciliation and notification per user, with idempotency key"]
     REC --> UI["Corporate Actions page"]

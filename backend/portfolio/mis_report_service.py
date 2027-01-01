@@ -100,8 +100,13 @@ class MISReportService:
                 avg_cost = invested / quantity if quantity > 0 else cls.ZERO
                 quantity -= sell_qty
                 invested -= avg_cost * sell_qty
-            elif kind == "asset" and tx.transaction_type in (TransactionType.BONUS, TransactionType.SPLIT):
+            elif kind == "asset" and tx.transaction_type == TransactionType.BONUS:
                 quantity += tx_qty
+            elif kind == "asset" and tx.transaction_type == TransactionType.SPLIT:
+                quantity += tx_qty
+                if quantity <= 0:
+                    quantity = cls.ZERO
+                    invested = cls.ZERO
 
         if quantity < 0:
             quantity = cls.ZERO
@@ -1051,11 +1056,10 @@ class MISReportService:
                 })
                 continue
 
-            if kind == "asset" and tx.transaction_type == TransactionType.SPLIT and qty > 0:
-                # Imported SPLIT quantity means the additional shares received.
-                # Reallocate existing open lots proportionally so total cost
-                # basis and acquisition dates survive the split. No new
-                # zero-cost tax lot is created.
+            if kind == "asset" and tx.transaction_type == TransactionType.SPLIT and qty != 0:
+                # Signed SPLIT quantity represents forward additions or reverse
+                # reductions. Reallocate open lots proportionally so total cost
+                # basis and acquisition dates survive either event.
                 open_lots = [
                     lot for lot in lots
                     if lot["inventory_key"] == inventory and lot["remaining_qty"] > 0
@@ -1063,9 +1067,13 @@ class MISReportService:
                 existing_qty = sum((lot["remaining_qty"] for lot in open_lots), cls.ZERO)
                 if existing_qty > 0:
                     split_factor = (existing_qty + qty) / existing_qty
-                    for lot in open_lots:
-                        lot["remaining_qty"] *= split_factor
-                        lot["unit_cost"] /= split_factor
+                    if split_factor > 0:
+                        for lot in open_lots:
+                            lot["remaining_qty"] *= split_factor
+                            lot["unit_cost"] /= split_factor
+                    else:
+                        for lot in open_lots:
+                            lot["remaining_qty"] = cls.ZERO
                 continue
 
             if kind == "asset" and tx.transaction_type == TransactionType.BONUS and qty > 0:

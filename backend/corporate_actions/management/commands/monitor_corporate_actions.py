@@ -454,7 +454,7 @@ class Command(BaseCommand):
                     # A corroborated NSE event is already processed above. Keep
                     # the Yahoo audit row, but do not create/update a duplicate
                     # CorporateAction from the supplementary source.
-                    "skip_persist": bool(matching_nse),
+                    "skip_persist": bool(cross_check.get("nse_candidate_found")),
                 },
             )
 

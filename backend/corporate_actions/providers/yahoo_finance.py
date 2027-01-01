@@ -189,6 +189,14 @@ class YahooFinanceCorporateActionsProvider:
             CorporateActionType.REVERSE_SPLIT,
             CorporateActionType.BONUS,
         }
+        old_units = new_units = None
+        if action_type in ratio_actions and ratio is not None and ratio > 0:
+            # Yahoo expresses split factors as new/old. Store the same
+            # entitlement convention as PWMS: old units, then new units.
+            if ratio >= 1:
+                old_units, new_units = Decimal("1"), ratio
+            else:
+                old_units, new_units = Decimal("1") / ratio, Decimal("1")
         return {
             "exchange": "NSE" if symbol.endswith(".NS") else "BSE",
             "symbol": symbol.rsplit(".", 1)[0],
@@ -203,8 +211,8 @@ class YahooFinanceCorporateActionsProvider:
             "record_date": None,
             "payment_date": None,
             "dividend_per_share": amount if action_type == CorporateActionType.CASH_DIVIDEND else None,
-            "old_units": Decimal("1") if action_type in ratio_actions and ratio is not None else None,
-            "new_units": ratio if action_type in ratio_actions else None,
+            "old_units": old_units,
+            "new_units": new_units,
             "status": "",
             "purpose": description,
             "source_url": YAHOO_QUOTE_URL.format(symbol=symbol),

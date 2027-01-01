@@ -270,6 +270,42 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(report["events"][0]["reconciliation_status"], "MATCHED_EXPOSURE")
         self.assertEqual(report["events"][0]["exposure_counts"]["direct_equity"], 1)
 
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.HistoricalIdentityDiscoveryService.resolve_identifier")
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider.fetch_symbol")
+    def test_live_nse_event_without_historical_isin_enters_identity_approval(self, fetch_symbol, resolve_identifier):
+        asset = Asset.objects.create(
+            owner=self.user, name="Audit Direct Equity", category=AssetCategory.STOCK,
+            isin=self.isin, symbol="AUDIT",
+        )
+        Holding.objects.create(owner=self.user, asset=asset, quantity=Decimal("10"))
+        fetch_symbol.return_value = [{
+            "exchange": "NSE", "symbol": "AUDIT", "company_name": "Audit Direct Equity",
+            "purpose": "Dividend - Rs 4 Per Share", "isin": "",
+            "ex_date": date(2026, 6, 1), "record_date": date(2026, 6, 2),
+            "payment_date": None, "status": "",
+            "source_url": "https://www.nseindia.com/companies-listing/corporate-filings-actions?symbol=AUDIT",
+            "raw": {"symbol": "AUDIT", "subject": "Dividend - Rs 4 Per Share"},
+        }]
+        resolve_identifier.return_value = {"status": "UNRESOLVED"}
+        call_command(
+            "monitor_corporate_actions", "--source", "nse",
+            "--since", "2026-01-01", "--until", "2026-12-31",
+            verbosity=0,
+        )
+        action = CorporateAction.objects.get(owner=self.user, symbol="AUDIT")
+        self.assertEqual(action.isin, "")
+        self.assertEqual(action.status, "PENDING")
+        self.assertEqual(action.action_type, "CASH_DIVIDEND")
+        self.assertEqual(action.cash_per_unit, Decimal("4"))
+        reconciliation = CorporateActionReconciliation.objects.get(action=action, owner=self.user)
+        self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")
+        self.assertEqual(reconciliation.candidate_asset_ids, [asset.id])
+        self.assertTrue(CorporateActionNotification.objects.filter(action=action, owner=self.user).exists())
+        self.assertTrue(CorporateActionExposure.objects.filter(
+            action=action, owner=self.user, exposure_type="DIRECT", investment_id=asset.id
+        ).exists())
+        resolve_identifier.assert_called_once()
+
     @patch("corporate_actions.management.commands.monitor_corporate_actions.NseCorporateActionsProvider.fetch_symbol")
     def test_dry_run_json_report_does_not_mutate_database(self, fetch_symbol):
         asset = Asset.objects.create(

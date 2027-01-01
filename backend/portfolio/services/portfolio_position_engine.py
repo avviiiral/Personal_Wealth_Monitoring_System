@@ -141,9 +141,15 @@ class PortfolioPositionEngine:
                 if quantity <= 0:
                     quantity = cls.ZERO
                     invested_value = cls.ZERO
-            elif tx.transaction_type in (TransactionType.BONUS, TransactionType.SPLIT):
+            elif tx.transaction_type == TransactionType.BONUS:
                 if tx_quantity > 0:
                     quantity += tx_quantity
+            elif tx.transaction_type == TransactionType.SPLIT:
+                if tx_quantity != 0:
+                    quantity += tx_quantity
+                    if quantity <= 0:
+                        quantity = cls.ZERO
+                        invested_value = cls.ZERO
 
         average_cost = invested_value / quantity if quantity > 0 else cls.ZERO
         return {

@@ -166,34 +166,56 @@ def _sibling_key(scheme):
 
 
 def snapshots_with_sibling_fallback(schemes):
-    """Latest snapshot per scheme, borrowing a sibling plan's disclosure.
+    """Use the newest available disclosure across a fund's plan siblings.
 
-    A portfolio disclosure covers the whole fund, so the Regular and
-    Direct growth plans of one fund share holdings. When a scheme has no
-    stored disclosure, the same fund's other plan (same category, AMC and
-    name without plan/option words, see fund_match_key) supplies it. Returns
-    (scheme_id -> snapshot, scheme_id -> amfi_code of the sibling used).
+    A portfolio disclosure covers the underlying fund, not an individual
+    Regular or Direct growth plan. Compare the selected scheme's own latest
+    snapshot with the matching opposite-plan scheme (same category, AMC and
+    plan/option-free name) and use the newest disclosure. This also replaces
+    an older selected-plan snapshot when its sibling has a newer filing.
+    Returns (scheme_id -> snapshot, scheme_id -> source sibling AMFI code).
     """
-    snapshots = latest_snapshots([scheme.pk for scheme in schemes])
-    missing = [scheme for scheme in schemes if scheme.pk not in snapshots]
-    borrowed = {}
-    if not missing:
-        return snapshots, borrowed
-    category_ids = {scheme.category_id for scheme in missing}
+    if not schemes:
+        return {}, {}
+
+    scheme_ids = [scheme.pk for scheme in schemes]
+    snapshots = latest_snapshots(scheme_ids)
+    category_ids = {scheme.category_id for scheme in schemes}
     candidates = MFScheme.objects.filter(
         category_id__in=category_ids,
         holdings_synced_at__isnull=False,
+        plan__in=PLAN_CHOICES,
         option__in=["Growth", "Other"],
-    ).exclude(pk__in=[scheme.pk for scheme in schemes if scheme.pk in snapshots])
-    by_key = {}
+    ).exclude(pk__in=scheme_ids)
+
+    sibling_snapshots = latest_snapshots([candidate.pk for candidate in candidates])
+    siblings_by_key = defaultdict(list)
     for candidate in candidates:
-        by_key.setdefault(_sibling_key(candidate), candidate)
-    wanted = {scheme.pk: by_key.get(_sibling_key(scheme)) for scheme in missing}
-    sibling_snapshots = latest_snapshots([sibling.pk for sibling in wanted.values() if sibling])
-    for scheme_id, sibling in wanted.items():
-        if sibling and sibling.pk in sibling_snapshots:
-            snapshots[scheme_id] = sibling_snapshots[sibling.pk]
-            borrowed[scheme_id] = sibling.amfi_code
+        snapshot = sibling_snapshots.get(candidate.pk)
+        if snapshot is not None:
+            siblings_by_key[_sibling_key(candidate)].append((candidate, snapshot))
+
+    borrowed = {}
+    for scheme in schemes:
+        own_snapshot = snapshots.get(scheme.pk)
+        options = [(scheme, own_snapshot)] if own_snapshot is not None else []
+        options.extend(
+            (sibling, snapshot)
+            for sibling, snapshot in siblings_by_key.get(_sibling_key(scheme), [])
+            if sibling.plan != scheme.plan
+        )
+        if not options:
+            continue
+
+        # Prefer the selected scheme when two disclosures have the same date.
+        source, snapshot = max(
+            options,
+            key=lambda item: (item[1].as_of, item[0].pk == scheme.pk),
+        )
+        snapshots[scheme.pk] = snapshot
+        if source.pk != scheme.pk:
+            borrowed[scheme.pk] = source.amfi_code
+
     return snapshots, borrowed
 
 

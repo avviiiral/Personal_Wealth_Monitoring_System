@@ -357,9 +357,14 @@ class HistoricalIdentityDiscoveryService:
                 continue
             stats["providers"] += 1
             scope = f"asset:{asset.pk}"
-            checkpoint, _ = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
-                provider=provider.name, scope=scope)
-            if (not force_refresh and checkpoint.last_success_at
+            # A dry run must be strictly read-only: do not create checkpoint
+            # rows merely to inspect whether a provider is due for execution.
+            checkpoint = SecurityIdentityDiscoveryCheckpoint.objects.filter(
+                provider=provider.name, scope=scope
+            ).first() if dry_run else SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
+                provider=provider.name, scope=scope
+            )[0]
+            if (checkpoint and not force_refresh and checkpoint.last_success_at
                     and timezone.now() - checkpoint.last_success_at < timedelta(hours=24)):
                 stats["skipped"] += 1
                 continue

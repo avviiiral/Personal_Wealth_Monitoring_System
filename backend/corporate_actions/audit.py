@@ -127,6 +127,8 @@ def build_event_audit(event, source, source_url, metadata):
     # supplies a verified mapping for this event date. Current portfolio ISINs
     # and unreviewed candidates are never substituted.
     isin = source_isin or (historical_isin if historical_identity_status == "MATCHED" else "") or ("" if source_isin_required else resolved_isin)
+    if source_isin_required and not source_isin and historical_identity_status == "MATCHED" and not historical_isin:
+        historical_identity_status = "UNRESOLVED"
     isin_mismatch = bool(source_isin and historical_isin and historical_identity_status == "MATCHED" and source_isin != historical_isin)
     exposures, errors = inspect_isin_exposures(isin)
     purpose = event.get("purpose") or metadata.get("purpose") or ""

@@ -129,7 +129,12 @@ def build_event_audit(event, source, source_url, metadata):
     isin = source_isin or (historical_isin if historical_identity_status == "MATCHED" else "") or ("" if source_isin_required else resolved_isin)
     if source_isin_required and not source_isin and historical_identity_status == "MATCHED" and not historical_isin:
         historical_identity_status = "UNRESOLVED"
-    isin_mismatch = bool(source_isin and historical_isin and historical_identity_status == "MATCHED" and source_isin != historical_isin)
+    isin_mismatch = bool(
+        source_isin and (
+            (resolved_isin and source_isin != resolved_isin)
+            or (historical_isin and historical_identity_status == "MATCHED" and source_isin != historical_isin)
+        )
+    )
     exposures, errors = inspect_isin_exposures(isin)
     purpose = event.get("purpose") or metadata.get("purpose") or ""
     dividend = _decimal(event.get("dividend_per_share"))

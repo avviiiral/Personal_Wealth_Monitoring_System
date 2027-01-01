@@ -80,8 +80,14 @@ def match_yahoo_event_to_nse(
     for row in typed:
         if yahoo_type in {"BONUS", "STOCK_SPLIT", "REVERSE_SPLIT"}:
             nse_factor = _nse_ratio_factor(row, yahoo_type, extract_ratio)
-            if yahoo_factor is not None and nse_factor is not None and yahoo_factor == nse_factor:
-                verified.append(row)
+            if yahoo_factor is not None and nse_factor is not None:
+                if yahoo_factor == nse_factor:
+                    verified.append(row)
+            else:
+                # The event identity agrees, but at least one source lacks a
+                # parseable ratio. Preserve the NSE record and keep the Yahoo
+                # row as audit-only rather than allowing it to overwrite NSE.
+                partial.append(row)
         elif yahoo_type == "CASH_DIVIDEND":
             yahoo_amount = _decimal(yahoo_event.get("dividend_per_share"))
             nse_amount = extract_dividend(row.get("purpose", ""))

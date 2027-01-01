@@ -49,7 +49,7 @@ All financial calculations run on the backend. The frontend formats and displays
 | Liquid Position | Liquid and arbitrage mutual-fund values plus editable bank balances, commitments and deployment plan, per reporting date | `/liquid-position` |
 | Downloads | Ten Excel reports, including capital gains, holdings, XIRR summaries, market cap and holding matrix | `/downloads` |
 | Analytics | Allocation by asset class, sector, market cap, AMC and advisor; performance; equity and fixed-income analysis; historical wealth | `/analytics` |
-| Corporate Actions | NSE corporate-action monitoring, exposure matching, and user review that creates bonus, split or dividend transactions | `/corporate-actions` |
+| Corporate Actions | NSE/BSE feeds, exchange filings and supplementary Yahoo Finance history/announcements; exposure matching and user review | `/corporate-actions` |
 | Portfolio News | Google News RSS monitoring and NSE/BSE filing ingestion, matched to holdings, scored by rules, with optional Web Push | `/portfolio-news` |
 | Watch List | Mutual fund (AMFI) and PMS (APMI) research universe, returns, benchmark comparison, personal watch list | `/watch-list` |
 | MF Intelligence | Category-level mutual fund analytics from CharlieAlpha data: scorecard, Quant Score, trailing and calendar-year returns, risk and rolling returns, portfolio and positioning, manager activity, benchmark comparison | `/mf-intelligence` |
@@ -155,7 +155,7 @@ Personal_Wealth_Monitoring_System/
 │   ├── market_data/              MarketPrice, Yahoo/AMFI/bond/SGB providers, schedulers
 │   ├── mutual_funds/             Schemes, NAVs, MF transactions and holdings, SIPs,
 │   │                             AMFI master, MF underlying disclosures
-│   ├── corporate_actions/        Corporate actions, exposures, reconciliations, NSE provider
+│   ├── corporate_actions/        Corporate actions, exposures, reconciliations, NSE/Yahoo providers
 │   ├── filing_intelligence/      NSE/BSE filing ingestion and rule-based classification
 │   ├── portfolio_news/           News retrieval, matching, scoring, alerts, Web Push
 │   ├── watchlist/                MF/PMS research universe, performance, benchmarks
@@ -382,13 +382,13 @@ The `/downloads` page generates Excel workbooks in the browser with ExcelJS from
 
 ### Corporate actions
 
-- **Sources.** `monitor_corporate_actions --source nse` queries NSE's public corporate-actions JSON once per held NSE symbol. `--source feed` reads a configured authorised feed (`corporate_actions.feed_url` in `pwms_config.json`). `--source filings` derives actions from stored exchange filings. `--source both` runs NSE, the feed (when configured) and filings.
-- **Exposure.** Each action is matched to direct holdings, mutual-fund underlying holdings and PMS underlying holdings by exact ISIN. If the source has no ISIN, exact symbol or full security-name candidates are offered for user review instead.
+- **Sources.** `monitor_corporate_actions --source nse` queries NSE's public corporate-actions JSON once per held NSE symbol. `--source feed` reads a configured authorised feed (`corporate_actions.feed_url` in `pwms_config.json`). `--source filings` derives actions from stored exchange filings. `--source both` runs NSE, the feed (when configured) and filings. `--source yahoo` fetches Yahoo Finance historical dividends/splits and announced actions for currently held listed equities. `--source all` runs all configured sources, including Yahoo Finance.
+- **Yahoo Finance limitations.** Yahoo is supplementary, not an authoritative NSE/BSE register. Historical dividends and splits and Yahoo-announced dividend/split/bonus events are ingested when available. Yahoo events are not assigned an ISIN from a portfolio lookup: exact symbol candidates must pass the existing explicit user-approval workflow. Yahoo does not reliably cover rights issues, mergers, demergers or buybacks.
 - **Review.** The Corporate Actions page lists notifications per user. A user can mark an item as already recorded or dismissed, or approve or reject a proposed holding identity.
 - **Approval.** Approving an identity creates a `BONUS`, `SPLIT` or `DIVIDEND` transaction for each eligible portfolio hierarchy bucket. Bonus entitlement uses holdings on the record date; split and dividend use holdings before the ex-date. Other action types are recorded for review but not converted into transactions.
 - **Idempotency.** Reconciliations carry an idempotency key, and an existing same-day action transaction for the same hierarchy is reused instead of duplicated. Approvals run inside `select_for_update` transactions.
 - **Valuation effect.** Confirmed split and bonus ratios are applied to quantity (not cost basis) when positions are calculated (`corporate_actions/position_adjustment.py`).
-- **Automation.** A completed import starts a background NSE scan. A daily scan at `daily_run_time` (06:00) runs only under `manage.py runserver`.
+- **Automation.** A completed import and the daily scan at `daily_run_time` (06:00) run `--source all`, including Yahoo when `corporate_actions.yahoo_enabled` is true. The daily in-process scheduler runs only under `manage.py runserver`; production deployments should schedule the command externally.
 
 ### Portfolio News and filing intelligence
 

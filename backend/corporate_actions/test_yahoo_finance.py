@@ -21,12 +21,11 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
 
     def test_fetches_historical_dividend_and_split_actions(self):
         ticker = Mock()
-        ticker.get_actions.return_value = pd.DataFrame(
-            {
-                "Dividends": [2.5, 0.0],
-                "Stock Splits": [0.0, 2.0],
-            },
-            index=pd.to_datetime(["2026-06-01", "2026-07-01"]),
+        ticker.get_dividends.return_value = pd.Series(
+            [2.5], index=pd.to_datetime(["2026-06-01"])
+        )
+        ticker.get_splits.return_value = pd.Series(
+            [2.0], index=pd.to_datetime(["2026-07-01"])
         )
         ticker.get_corporate_actions.return_value = pd.DataFrame()
         provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
@@ -42,15 +41,16 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
         self.assertEqual(split["new_units"], Decimal("2"))
         self.assertEqual(split["isin"], "")
         self.assertTrue(split["source_isin_required"])
-        ticker.get_actions.assert_called_once_with(period="max")
+        ticker.get_dividends.assert_called_once_with(period="max")
+        ticker.get_splits.assert_called_once_with(period="max")
         ticker.get_corporate_actions.assert_called_once_with()
 
     def test_announced_actions_are_included_and_preferred_for_duplicate_date(self):
         ticker = Mock()
-        ticker.get_actions.return_value = pd.DataFrame(
-            {"Dividends": [1.0], "Stock Splits": [0.0]},
-            index=pd.to_datetime(["2026-08-01"]),
+        ticker.get_dividends.return_value = pd.Series(
+            [1.0], index=pd.to_datetime(["2026-08-01"])
         )
+        ticker.get_splits.return_value = pd.Series(dtype=float)
         ticker.get_corporate_actions.return_value = pd.DataFrame(
             {
                 "Type": ["Dividend", "Bonus"],
@@ -73,9 +73,9 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
 
     def test_reverse_split_is_classified_from_ratio_below_one(self):
         ticker = Mock()
-        ticker.get_actions.return_value = pd.DataFrame(
-            {"Dividends": [0.0], "Stock Splits": [0.1]},
-            index=pd.to_datetime(["2026-10-01"]),
+        ticker.get_dividends.return_value = pd.Series(dtype=float)
+        ticker.get_splits.return_value = pd.Series(
+            [0.1], index=pd.to_datetime(["2026-10-01"])
         )
         ticker.get_corporate_actions.return_value = pd.DataFrame()
         provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
@@ -88,10 +88,10 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
 
     def test_filters_out_of_range_events(self):
         ticker = Mock()
-        ticker.get_actions.return_value = pd.DataFrame(
-            {"Dividends": [1.0], "Stock Splits": [0.0]},
-            index=pd.to_datetime(["2025-12-31"]),
+        ticker.get_dividends.return_value = pd.Series(
+            [1.0], index=pd.to_datetime(["2025-12-31"])
         )
+        ticker.get_splits.return_value = pd.Series(dtype=float)
         ticker.get_corporate_actions.return_value = pd.DataFrame()
         provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
 
@@ -102,7 +102,8 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
 
     def test_provider_failure_is_reported_when_both_sources_fail(self):
         ticker = Mock()
-        ticker.get_actions.side_effect = RuntimeError("history unavailable")
+        ticker.get_dividends.side_effect = RuntimeError("dividend history unavailable")
+        ticker.get_splits.side_effect = RuntimeError("split history unavailable")
         ticker.get_corporate_actions.side_effect = RuntimeError("announced feed unavailable")
         provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
 

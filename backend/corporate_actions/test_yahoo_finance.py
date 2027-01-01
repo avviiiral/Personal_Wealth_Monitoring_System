@@ -88,6 +88,22 @@ class YahooFinanceCorporateActionsProviderTests(SimpleTestCase):
         self.assertEqual(bonus["new_units"], Decimal("1"))
         self.assertEqual(bonus["ex_date"], date(2026, 9, 1))
 
+    def test_non_integer_historical_split_factor_is_not_assumed_to_be_a_split(self):
+        ticker = Mock()
+        ticker.get_dividends.return_value = pd.Series(dtype=float)
+        ticker.get_splits.return_value = pd.Series(
+            [1.5], index=pd.to_datetime(["2026-06-04"])
+        )
+        ticker.get_corporate_actions.return_value = pd.DataFrame()
+        provider = YahooFinanceCorporateActionsProvider(ticker_factory=Mock(return_value=ticker))
+
+        events = provider.fetch_symbol("TRENT", date(2026, 1, 1), date(2026, 12, 31))
+
+        self.assertEqual(len(events), 1)
+        self.assertIsNone(events[0]["action_type"])
+        self.assertEqual(events[0]["unclassified_ratio"], Decimal("1.5"))
+        self.assertIn("Unclassified historical ratio action", events[0]["purpose"])
+
     def test_reverse_split_is_classified_from_ratio_below_one(self):
         ticker = Mock()
         ticker.get_dividends.return_value = pd.Series(dtype=float)

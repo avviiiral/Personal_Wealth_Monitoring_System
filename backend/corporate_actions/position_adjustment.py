@@ -106,9 +106,15 @@ def calculate_position_with_actions(transactions, actions):
             if quantity <= ZERO:
                 quantity = ZERO
                 invested_value = ZERO
-        elif tx.transaction_type in NON_CASH_QUANTITY_ACTIONS:
+        elif tx.transaction_type == TransactionType.BONUS:
             if tx_quantity > ZERO:
                 quantity += tx_quantity
+        elif tx.transaction_type == TransactionType.SPLIT:
+            if tx_quantity != ZERO:
+                quantity += tx_quantity
+                if quantity <= ZERO:
+                    quantity = ZERO
+                    invested_value = ZERO
 
     average_cost = invested_value / quantity if quantity > ZERO else ZERO
     return {

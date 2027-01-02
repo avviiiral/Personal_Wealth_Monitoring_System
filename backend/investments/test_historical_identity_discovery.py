@@ -122,6 +122,74 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         self.assertEqual(result["providers"], 1)
         self.assertEqual(SecurityIdentityDiscoveryCheckpoint.objects.count(), 0)
 
+
+    def test_nse_mii_parser_normalizes_udiff_and_legacy_headers(self):
+        import gzip
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        payload = gzip.compress(
+            b"SYMBOL,SERIES,ISIN,NAME OF COMPANY,STATUS\\n"
+            b"RELIANCE,EQ,INE002A01018,Reliance Industries Limited,Active\\n"
+        )
+        rows = NSEHistoricalSecurityMasterProvider.parse_master(payload)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["symbol"], "RELIANCE")
+        self.assertEqual(rows[0]["isin"], "INE002A01018")
+        self.assertEqual(rows[0]["series"], "EQ")
+        self.assertEqual(rows[0]["company_name"], "Reliance Industries Limited")
+
+    def test_nse_mii_parser_rejects_invalid_gzip_and_empty_identity_rows(self):
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        with self.assertRaisesRegex(ValueError, "valid gzip"):
+            NSEHistoricalSecurityMasterProvider.parse_master(b"not-gzip")
+
+        import gzip
+        payload = gzip.compress(b"SYMBOL,SERIES,ISIN\\n,,\\n")
+        with self.assertRaisesRegex(ValueError, "no rows"):
+            NSEHistoricalSecurityMasterProvider.parse_master(payload)
+
+    def test_nse_mii_snapshot_is_pending_and_not_historically_resolvable(self):
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        item = IdentifierEvidence(
+            asset_id=self.asset.pk, identifier_type="ISIN", identifier_value="INE000A01011",
+            exchange="NSE", valid_from=date(2024, 2, 5), valid_to=date(2024, 2, 5),
+            source="NSE_HISTORICAL_MII_MASTER",
+            source_reference="https://nsearchives.nseindia.com/content/cm/NSE_CM_security_05022024.csv.gz",
+            verification_status="PENDING", confidence="0.8000",
+            evidence={"snapshot_only": True, "series": "EQ"},
+            document_hash="a" * 64,
+        )
+        HistoricalIdentityDiscoveryService.persist_evidence(item)
+        result = HistoricalIdentityDiscoveryService.resolve_identifier(
+            identifier_type="ISIN", value="INE000A01011", exchange="NSE",
+            event_date=date(2024, 2, 5))
+        self.assertEqual(result["status"], "UNRESOLVED")
+
+    def test_nse_mii_snapshot_dates_start_on_publication_start_date(self):
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        dates = list(NSEHistoricalSecurityMasterProvider._trading_dates(
+            date(2024, 2, 2), date(2024, 2, 6)))
+        self.assertEqual(dates, [date(2024, 2, 5), date(2024, 2, 6)])
+
+    def test_nse_mii_symbol_match_requires_name_corroboration(self):
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Reliance Industries Limited",
+            category=AssetCategory.STOCK, symbol="RELIANCE.NS", isin="",
+        )
+        row = {
+            "symbol": "RELIANCE", "isin": "INE002A01018",
+            "series": "EQ", "company_name": "Reliance Industries Limited", "status": "Active",
+        }
+        self.assertTrue(NSEHistoricalSecurityMasterProvider._asset_matches(asset, row))
+        row["company_name"] = "Reliance Power Limited"
+        self.assertFalse(NSEHistoricalSecurityMasterProvider._asset_matches(asset, row))
+
     def test_checkpoint_is_scoped_and_unique(self):
         checkpoint, created = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
             provider="TEST", scope=f"asset:{self.asset.pk}")

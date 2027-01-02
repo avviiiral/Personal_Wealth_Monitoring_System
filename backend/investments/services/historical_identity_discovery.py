@@ -486,6 +486,47 @@ class HistoricalIdentityDiscoveryService:
         return mapping
 
     @classmethod
+    def discover_with_providers(cls, asset, *, providers, since, until,
+                                dry_run=False, force_refresh=False):
+        """Run an explicit provider subset through the common checkpoint pipeline."""
+        stats = {"providers": 0, "created": 0, "would_create": 0, "duplicates": 0,
+                 "conflicts": 0, "rejected": 0, "failures": 0, "skipped": 0}
+        for provider in providers:
+            stats["providers"] += 1
+            scope = f"asset:{asset.pk}"
+            checkpoint = SecurityIdentityDiscoveryCheckpoint.objects.filter(
+                provider=provider.name, scope=scope
+            ).first() if dry_run else SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
+                provider=provider.name, scope=scope
+            )[0]
+            if (checkpoint and not force_refresh and checkpoint.last_success_at
+                    and timezone.now() - checkpoint.last_success_at < timedelta(hours=24)):
+                stats["skipped"] += 1
+                continue
+            try:
+                for evidence in provider.discover(asset, since, until):
+                    result = cls.persist_evidence(evidence, dry_run=dry_run)
+                    if result == "created": stats["created"] += 1
+                    elif result == "would_create": stats["would_create"] += 1
+                    elif result == "duplicate": stats["duplicates"] += 1
+                    elif result == "conflict": stats["conflicts"] += 1
+                    else: stats["rejected"] += 1
+                if not dry_run:
+                    checkpoint.last_success_at = timezone.now()
+                    checkpoint.last_window_start = since
+                    checkpoint.last_window_end = until
+                    checkpoint.last_error = ""
+                    checkpoint.save()
+            except Exception as exc:
+                stats["failures"] += 1
+                logger.exception("security identity provider failed provider=%s asset=%s",
+                                 provider.name, asset.pk)
+                if not dry_run:
+                    checkpoint.last_error = str(exc)[:2000]
+                    checkpoint.save(update_fields=["last_error", "updated_at"])
+        return stats
+
+    @classmethod
     def discover_asset(cls, asset, *, since, until, dry_run=False, force_refresh=False, exchange=""):
         stats = {"providers": 0, "created": 0, "would_create": 0, "duplicates": 0,
                  "conflicts": 0, "rejected": 0, "failures": 0, "skipped": 0}

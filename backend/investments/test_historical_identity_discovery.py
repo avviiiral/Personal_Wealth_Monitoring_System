@@ -128,7 +128,7 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
 
         payload = gzip.compress(
-            b"SYMBOL,SERIES,ISIN,NAME OF COMPANY,STATUS\\n"
+            b"TckrSymb,SctySrs,ISIN,FinInstrmNm,STATUS\\n"
             b"RELIANCE,EQ,INE002A01018,Reliance Industries Limited,Active\\n"
         )
         rows = NSEHistoricalSecurityMasterProvider.parse_master(payload)

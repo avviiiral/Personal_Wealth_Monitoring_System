@@ -150,6 +150,42 @@ def _parse_cli_date(value, option_name):
     except ValueError as exc:
         raise CommandError(f"{option_name} must use YYYY-MM-DD.") from exc
 
+def merge_source_provenance(existing_action, source_name, source_reference, incoming_metadata):
+    """Retain provider evidence while making the latest provider the primary source."""
+    existing_metadata = dict(existing_action.metadata or {}) if existing_action else {}
+    provenance = dict(existing_metadata.get("source_provenance") or {})
+
+    if existing_action:
+        previous_source = (existing_action.source or "").strip() or "UNKNOWN"
+        if previous_source not in provenance:
+            previous_metadata = {
+                key: value
+                for key, value in existing_metadata.items()
+                if key not in {"source_provenance", "primary_source"}
+            }
+            provenance[previous_source] = {
+                "source_reference": existing_action.source_reference or "",
+                "metadata": previous_metadata,
+            }
+
+    previous_entry = dict(provenance.get(source_name) or {})
+    previous_source_metadata = dict(previous_entry.get("metadata") or {})
+    provenance[source_name] = {
+        "source_reference": source_reference or previous_entry.get("source_reference", ""),
+        "metadata": {**previous_source_metadata, **(incoming_metadata or {})},
+    }
+
+    merged_metadata = {
+        key: value
+        for key, value in existing_metadata.items()
+        if key not in {"source_provenance", "primary_source"}
+    }
+    merged_metadata.update(incoming_metadata or {})
+    merged_metadata["source_provenance"] = provenance
+    merged_metadata["primary_source"] = source_name
+    return merged_metadata
+
+
 class Command(BaseCommand):
     help = "Ingest structured exchange corporate actions and match them to portfolio exposures."
 
@@ -398,6 +434,28 @@ class Command(BaseCommand):
                         "owner": owner, "isin": "", "symbol": identity,
                         "action_type": event["action_type"], "ex_date": ex_date,
                     }
+                    existing_action = CorporateAction.objects.select_for_update().filter(
+                        **lookup
+                    ).first()
+                    defaults["metadata"] = merge_source_provenance(
+                        existing_action,
+                        source_name,
+                        source_reference,
+                        metadata,
+                    )
+                    if existing_action:
+                        # Provider refreshes must not reset a reviewed action or
+                        # erase user notes / previously known event terms.
+                        defaults["status"] = existing_action.status
+                        defaults["notes"] = existing_action.notes or defaults["notes"]
+                        if not event.get("company_name") and existing_action.security_name:
+                            defaults["security_name"] = existing_action.security_name
+                        for field in (
+                            "record_date", "payment_date", "old_units",
+                            "new_units", "cash_per_unit",
+                        ):
+                            if defaults[field] is None:
+                                defaults[field] = getattr(existing_action, field)
                     action, was_created = CorporateAction.objects.update_or_create(
                         **lookup, defaults=defaults
                     )

@@ -240,6 +240,90 @@ class CorporateActionExposureAuditTests(TestCase):
         self.assertEqual(len(exposures["pms"]), 1)
         self.assertEqual(inspect_isin_exposures("INE999Z99999")[0]["direct_equity"], [])
 
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.HistoricalIdentityDiscoveryService.resolve_identifier")
+    @patch("corporate_actions.management.commands.monitor_corporate_actions.YahooFinanceCorporateActionsProvider.fetch_symbol")
+    def test_yahoo_refresh_preserves_nse_provenance_and_pending_reconciliation(
+        self, fetch_symbol, resolve_identifier
+    ):
+        asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Test Company Limited",
+            category=AssetCategory.STOCK, symbol="TESTCO.NS", isin=self.isin,
+        )
+        Holding.objects.create(owner=self.user, family=self.family, asset=asset, quantity=Decimal("10"))
+        action = CorporateAction.objects.create(
+            owner=self.user,
+            action_type="CASH_DIVIDEND",
+            security_name="Test Company Limited",
+            isin="",
+            symbol="TESTCO",
+            exchange="NSE",
+            ex_date=date(2026, 6, 1),
+            record_date=date(2026, 6, 2),
+            cash_per_unit=Decimal("1.50"),
+            source="NSE_CORPORATE_ACTIONS",
+            source_reference="https://www.nseindia.com/original-event",
+            status="PENDING",
+            notes="Original review note",
+            metadata={
+                "provider": "nse_corporate_actions_api",
+                "purpose": "Dividend - Rs 1.50 Per Share",
+                "raw": {"source_event_id": "NSE-123"},
+            },
+        )
+        reconciliation = CorporateActionReconciliation.objects.create(
+            action=action,
+            owner=self.user,
+            status="PENDING_USER_APPROVAL",
+            identity_match_method="SYMBOL",
+            candidate_asset_ids=[asset.id],
+            idempotency_key="b" * 64,
+        )
+        fetch_symbol.return_value = [{
+            "exchange": "NSE", "symbol": "TESTCO", "company_name": "Test Company Limited",
+            "purpose": "Historical cash dividend", "isin": "", "source_isin": "",
+            "source_isin_required": True, "resolved_isin": "",
+            "action_type": "CASH_DIVIDEND", "ex_date": date(2026, 6, 1),
+            "record_date": None, "payment_date": None,
+            "dividend_per_share": Decimal("1.75"), "old_units": None, "new_units": None,
+            "status": "", "source_url": "https://finance.yahoo.com/quote/TESTCO.NS/",
+            "provider_origin": "historical_actions",
+        }]
+        resolve_identifier.return_value = {"status": "UNRESOLVED"}
+
+        call_command(
+            "monitor_corporate_actions", "--source", "yahoo",
+            "--since", "2026-01-01", "--until", "2026-12-31",
+            verbosity=0,
+        )
+
+        action.refresh_from_db()
+        reconciliation.refresh_from_db()
+        self.assertEqual(CorporateAction.objects.filter(owner=self.user).count(), 1)
+        self.assertEqual(action.pk, CorporateAction.objects.get(owner=self.user).pk)
+        self.assertEqual(action.source, "YAHOO_FINANCE")
+        self.assertEqual(action.status, "PENDING")
+        self.assertEqual(action.notes, "Original review note")
+        self.assertEqual(action.record_date, date(2026, 6, 2))
+        self.assertEqual(action.cash_per_unit, Decimal("1.75"))
+        self.assertEqual(action.source_reference, "https://finance.yahoo.com/quote/TESTCO.NS/")
+        self.assertEqual(action.metadata["primary_source"], "YAHOO_FINANCE")
+        self.assertEqual(
+            action.metadata["source_provenance"]["NSE_CORPORATE_ACTIONS"]["source_reference"],
+            "https://www.nseindia.com/original-event",
+        )
+        self.assertEqual(
+            action.metadata["source_provenance"]["NSE_CORPORATE_ACTIONS"]["metadata"]["raw"]["source_event_id"],
+            "NSE-123",
+        )
+        self.assertEqual(
+            action.metadata["source_provenance"]["YAHOO_FINANCE"]["source_reference"],
+            "https://finance.yahoo.com/quote/TESTCO.NS/",
+        )
+        self.assertEqual(reconciliation.status, "PENDING_USER_APPROVAL")
+        self.assertIsNone(reconciliation.selected_asset_id)
+        self.assertIsNone(reconciliation.reviewed_at)
+        self.assertEqual(reconciliation.candidate_asset_ids, [asset.id])
+
     @patch("corporate_actions.management.commands.monitor_corporate_actions.YahooFinanceCorporateActionsProvider.fetch_symbol")
     def test_yahoo_dry_run_requires_identity_review_and_does_not_mutate_database(self, fetch_symbol):
         asset = Asset.objects.create(

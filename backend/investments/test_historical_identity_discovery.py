@@ -274,6 +274,7 @@ class HistoricalIdentityDiscoveryTests(TestCase):
             provider="TEST_RECENT_SUCCESS",
             scope=f"asset:{self.asset.pk}",
             last_success_at=timezone.now(),
+            last_error="A previous retry failed",
             last_window_start=date(2024, 2, 5),
             last_window_end=date(2024, 2, 5),
         )

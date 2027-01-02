@@ -158,8 +158,13 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
         # can be reused; normalized name is a corroborating check where present.
         if asset_isin and row["isin"] == asset_isin:
             return True
-        return bool(asset_symbol and row["symbol"] == asset_symbol and name
-                    and row_name and (name in row_name or row_name in name))
+        symbol_match = bool(asset_symbol and row["symbol"] == asset_symbol)
+        name_match = bool(name and row_name and name == row_name)
+        # Exact normalized issuer-name matches may retain a link across both
+        # symbol and ISIN changes. This remains pending evidence and cannot
+        # resolve automatically until independently verified.
+        return bool(name_match or (symbol_match and name and row_name
+                                   and (name in row_name or row_name in name)))
 
     def discover(self, asset, since, until):
         from hashlib import sha256

@@ -139,6 +139,7 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
     def _trading_dates(since, until):
         from datetime import timedelta as delta
         current = max(since, NSEHistoricalSecurityMasterProvider.START_DATE)
+        until = min(until, date.today())
         while current <= until:
             # Weekends are safely skipped. NSE holidays may return 404 and are
             # counted as unavailable; archive availability is date-driven.
@@ -161,9 +162,7 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
                     and row_name and (name in row_name or row_name in name))
 
     def discover(self, asset, since, until):
-        import gzip
         from hashlib import sha256
-        from datetime import date as date_type
 
         for snapshot_date in self._trading_dates(since, until):
             date_token = snapshot_date.strftime("%d%m%Y")

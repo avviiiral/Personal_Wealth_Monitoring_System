@@ -180,10 +180,12 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
                     "Accept": "application/gzip, application/octet-stream, */*",
                     "Referer": "https://www.nseindia.com/all-reports",
                 })
-                if response.status_code in (403, 404, 410):
+                if response.status_code in (404, 410):
                     logger.info("NSE MII master unavailable for date=%s status=%s",
                                 snapshot_date, response.status_code)
                     continue
+                # A 403 may indicate transient anti-bot protection or a real
+                # access problem. Do not silently mark the whole window successful.
                 response.raise_for_status()
                 payload = response.content
                 parsed = self.parse_master(payload)

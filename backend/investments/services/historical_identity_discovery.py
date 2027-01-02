@@ -151,11 +151,11 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
     def _asset_matches(asset, row):
         asset_isin = str(asset.isin or "").strip().upper()
         asset_symbol = str(asset.symbol or "").strip().upper()
-        asset_symbol = re.sub(r"\\.(?:NS|BO)$", "", asset_symbol)
+        asset_symbol = re.sub(r"\.(?:NS|BO)$", "", asset_symbol)
         name = re.sub(r"[^A-Z0-9]", "", str(asset.name or "").upper())
         row_name = re.sub(r"[^A-Z0-9]", "", row["company_name"].upper())
-        # ISIN is primary. Symbol alone is not sufficient because ticker symbols
-        # can be reused; normalized name is a corroborating check where present.
+        # ISIN is primary. Exact normalized issuer names may preserve a candidate
+        # across symbol/ISIN changes; matches remain pending for human verification.
         if asset_isin and row["isin"] == asset_isin:
             return True
         symbol_match = bool(asset_symbol and row["symbol"] == asset_symbol)

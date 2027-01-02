@@ -520,6 +520,12 @@ class HistoricalIdentityDiscoveryService:
                     checkpoint.last_window_start = since
                     checkpoint.last_window_end = until
                     checkpoint.last_error = ""
+                    checkpoint.metadata = {
+                        **(checkpoint.metadata or {}),
+                        "observations_created": stats["created"],
+                        "observations_duplicated": stats["duplicates"],
+                        "observations_conflicted": stats["conflicts"],
+                    }
                     checkpoint.save()
             except Exception as exc:
                 stats["failures"] += 1

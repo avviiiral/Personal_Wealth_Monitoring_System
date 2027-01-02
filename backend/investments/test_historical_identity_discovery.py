@@ -128,8 +128,8 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
 
         payload = gzip.compress(
-            b"TckrSymb,SctySrs,ISIN,FinInstrmNm,STATUS\\n"
-            b"RELIANCE,EQ,INE002A01018,Reliance Industries Limited,Active\\n"
+            b"TckrSymb,SctySrs,ISIN,FinInstrmNm,STATUS\n"
+            b"RELIANCE,EQ,INE002A01018,Reliance Industries Limited,Active\n"
         )
         rows = NSEHistoricalSecurityMasterProvider.parse_master(payload)
 
@@ -146,7 +146,7 @@ class HistoricalIdentityDiscoveryTests(TestCase):
             NSEHistoricalSecurityMasterProvider.parse_master(b"not-gzip")
 
         import gzip
-        payload = gzip.compress(b"SYMBOL,SERIES,ISIN\\n,,\\n")
+        payload = gzip.compress(b"SYMBOL,SERIES,ISIN\n,,\n")
         with self.assertRaisesRegex(ValueError, "no rows"):
             NSEHistoricalSecurityMasterProvider.parse_master(payload)
 

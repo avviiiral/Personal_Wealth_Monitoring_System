@@ -6,6 +6,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
 
 from corporate_actions.audit import (
@@ -27,6 +28,28 @@ from mutual_funds.models import MutualFundHolding, MutualFundScheme
 from mutual_funds.underlying_models import MutualFundUnderlying
 from users.models import FamilyGroup
 from django.contrib.auth.models import User
+
+
+
+class CorporateActionLegacySchemaCompatibilityTests(TestCase):
+    def test_legacy_corporate_action_columns_exist_in_database(self):
+        with connection.cursor() as cursor:
+            columns = {
+                column.name
+                for column in connection.introspection.get_table_description(
+                    cursor, CorporateAction._meta.db_table
+                )
+            }
+
+        expected_columns = {
+            "cash_in_lieu_price",
+            "cost_allocation_ratio",
+            "resulting_security_name",
+        }
+        self.assertTrue(
+            expected_columns.issubset(columns),
+            f"Missing corporate-action columns: {sorted(expected_columns - columns)}",
+        )
 
 
 class CorporateActionAuditParsingTests(TestCase):

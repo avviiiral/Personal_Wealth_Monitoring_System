@@ -19,6 +19,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if options["since"] > options["until"]:
             raise CommandError("--since must be on or before --until")
+        if options["provider"] != "all" and options["exchange"] not in ("", "NSE"):
+            raise CommandError("--provider nse-current/nse-historical can only be used with --exchange NSE or no exchange filter")
         if options["exchange"] == "BSE":
             self.stderr.write(self.style.WARNING(
                 "No verified BSE historical identity feed is integrated; no BSE aliases will be inferred."

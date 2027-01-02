@@ -24,6 +24,11 @@ from investments.models import Asset, SecurityIdentifierMapping, SecurityIdentit
 logger = logging.getLogger(__name__)
 
 
+class NSEArchiveAccessError(RuntimeError):
+    """An NSE archive could not be retrieved; discovery must remain incomplete."""
+
+
+
 @dataclass(frozen=True)
 class IdentifierEvidence:
     asset_id: int
@@ -92,6 +97,9 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
     name = "NSE_HISTORICAL_MII_MASTER"
     START_DATE = date(2024, 2, 5)
     URL_TEMPLATE = "https://nsearchives.nseindia.com/content/cm/NSE_CM_security_{date}.csv.gz"
+    ARCHIVE_CACHE_TTL_SECONDS = 86400
+    FAILURE_CACHE_TTL_SECONDS = 120
+    REQUEST_TIMEOUT = (5, 15)
 
     @staticmethod
     def _field(row, *names):
@@ -175,25 +183,53 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
             cache_key = f"pwms:security-identity:nse-mii:{date_token}:v1"
             cached = cache.get(cache_key)
             if cached is None:
-                response = requests.get(url, timeout=30, headers={
-                    "User-Agent": "Mozilla/5.0 (compatible; PWMS security identity scraper/1.0)",
-                    "Accept": "application/gzip, application/octet-stream, */*",
-                    "Referer": "https://www.nseindia.com/all-reports",
-                })
-                if response.status_code in (404, 410):
-                    logger.info("NSE MII master unavailable for date=%s status=%s",
-                                snapshot_date, response.status_code)
-                    continue
-                # A 403 may indicate transient anti-bot protection or a real
-                # access problem. Do not silently mark the whole window successful.
-                response.raise_for_status()
-                payload = response.content
-                parsed = self.parse_master(payload)
+                try:
+                    response = requests.get(url, timeout=self.REQUEST_TIMEOUT, headers={
+                        "User-Agent": "Mozilla/5.0 (compatible; PWMS security identity scraper/1.0)",
+                        "Accept": "application/gzip, application/octet-stream, */*",
+                        "Referer": "https://www.nseindia.com/all-reports",
+                    })
+                    if response.status_code in (404, 410):
+                        logger.info("NSE MII master unavailable for date=%s status=%s",
+                                    snapshot_date, response.status_code)
+                        cache.set(
+                            cache_key,
+                            {"unavailable": True, "status_code": response.status_code},
+                            self.ARCHIVE_CACHE_TTL_SECONDS,
+                        )
+                        continue
+                    # A 403 may indicate transient anti-bot protection or a real
+                    # access problem. Do not silently mark the whole window successful.
+                    response.raise_for_status()
+                    payload = response.content
+                    parsed = self.parse_master(payload)
+                except (requests.RequestException, ValueError) as exc:
+                    failure_message = (
+                        f"NSE MII archive fetch failed for {snapshot_date.isoformat()}: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                    # Avoid repeatedly hitting the same unavailable archive once
+                    # per portfolio asset. Keep the error short-lived so a later
+                    # command run can retry after NSE access recovers.
+                    cache.set(
+                        cache_key,
+                        {"fetch_error": failure_message},
+                        self.FAILURE_CACHE_TTL_SECONDS,
+                    )
+                    raise NSEArchiveAccessError(failure_message) from exc
                 cached = {
                     "sha256": sha256(payload).hexdigest(),
                     "rows": parsed,
                 }
-                cache.set(cache_key, cached, 86400)
+                cache.set(cache_key, cached, self.ARCHIVE_CACHE_TTL_SECONDS)
+
+            if cached.get("unavailable"):
+                continue
+            if cached.get("fetch_error"):
+                raise NSEArchiveAccessError(
+                    f"Recent NSE archive failure for {snapshot_date.isoformat()}; "
+                    f"not retrying until the short cache expires: {cached['fetch_error']}"
+                )
             rows = cached["rows"]
             for row in rows:
                 if not self._asset_matches(asset, row):
@@ -505,7 +541,8 @@ class HistoricalIdentityDiscoveryService:
             ).first() if dry_run else SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
                 provider=provider.name, scope=scope
             )[0]
-            if (checkpoint and not force_refresh and checkpoint.last_success_at
+            if (checkpoint and not force_refresh and not checkpoint.last_error
+                    and checkpoint.last_success_at
                     and timezone.now() - checkpoint.last_success_at < timedelta(hours=24)):
                 stats["skipped"] += 1
                 continue
@@ -529,6 +566,13 @@ class HistoricalIdentityDiscoveryService:
                         "observations_conflicted": stats["conflicts"],
                     }
                     checkpoint.save()
+            except NSEArchiveAccessError as exc:
+                stats["failures"] += 1
+                logger.warning("security identity provider unavailable provider=%s asset=%s error=%s",
+                               provider.name, asset.pk, exc)
+                if not dry_run:
+                    checkpoint.last_error = str(exc)[:2000]
+                    checkpoint.save(update_fields=["last_error", "updated_at"])
             except Exception as exc:
                 stats["failures"] += 1
                 logger.exception("security identity provider failed provider=%s asset=%s",
@@ -560,7 +604,8 @@ class HistoricalIdentityDiscoveryService:
             ).first() if dry_run else SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
                 provider=provider.name, scope=scope
             )[0]
-            if (checkpoint and not force_refresh and checkpoint.last_success_at
+            if (checkpoint and not force_refresh and not checkpoint.last_error
+                    and checkpoint.last_success_at
                     and timezone.now() - checkpoint.last_success_at < timedelta(hours=24)):
                 stats["skipped"] += 1
                 continue
@@ -578,6 +623,13 @@ class HistoricalIdentityDiscoveryService:
                     checkpoint.last_window_end = until
                     checkpoint.last_error = ""
                     checkpoint.save()
+            except NSEArchiveAccessError as exc:
+                stats["failures"] += 1
+                logger.warning("security identity provider unavailable provider=%s asset=%s error=%s",
+                               provider.name, asset.pk, exc)
+                if not dry_run:
+                    checkpoint.last_error = str(exc)[:2000]
+                    checkpoint.save(update_fields=["last_error", "updated_at"])
             except Exception as exc:
                 stats["failures"] += 1
                 logger.exception("security identity provider failed provider=%s asset=%s", provider.name, asset.pk)

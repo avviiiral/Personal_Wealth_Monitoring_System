@@ -203,6 +203,99 @@ class HistoricalIdentityDiscoveryTests(TestCase):
         row["company_name"] = "Reliance Power Limited"
         self.assertFalse(NSEHistoricalSecurityMasterProvider._asset_matches(asset, row))
 
+    def test_nse_mii_archive_fetch_failure_is_cached_across_assets(self):
+        import requests
+        from django.core.cache import cache
+        from investments.services.historical_identity_discovery import (
+            NSEArchiveAccessError, NSEHistoricalSecurityMasterProvider,
+        )
+
+        snapshot_date = date(2024, 2, 5)
+        date_token = snapshot_date.strftime("%d%m%Y")
+        cache_key = f"pwms:security-identity:nse-mii:{date_token}:v1"
+        cache.delete(cache_key)
+        self.addCleanup(cache.delete, cache_key)
+
+        other_asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Another Example Limited",
+            category=AssetCategory.STOCK, isin="INE111A01011",
+        )
+        provider = NSEHistoricalSecurityMasterProvider()
+
+        with patch(
+            "investments.services.historical_identity_discovery.requests.get",
+            side_effect=requests.Timeout("read timed out"),
+        ) as mocked_get:
+            for asset in (self.asset, other_asset):
+                with self.assertRaises(NSEArchiveAccessError):
+                    list(provider.discover(asset, snapshot_date, snapshot_date))
+
+        self.assertEqual(mocked_get.call_count, 1)
+        self.assertEqual(mocked_get.call_args.kwargs["timeout"], (5, 15))
+
+    def test_nse_mii_not_found_archive_is_cached_as_unavailable(self):
+        from unittest.mock import Mock
+        from django.core.cache import cache
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        snapshot_date = date(2024, 2, 6)
+        date_token = snapshot_date.strftime("%d%m%Y")
+        cache_key = f"pwms:security-identity:nse-mii:{date_token}:v1"
+        cache.delete(cache_key)
+        self.addCleanup(cache.delete, cache_key)
+
+        other_asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Third Example Limited",
+            category=AssetCategory.STOCK, isin="INE222A01011",
+        )
+        response = Mock(status_code=404)
+        provider = NSEHistoricalSecurityMasterProvider()
+
+        with patch(
+            "investments.services.historical_identity_discovery.requests.get",
+            return_value=response,
+        ) as mocked_get:
+            self.assertEqual(list(provider.discover(self.asset, snapshot_date, snapshot_date)), [])
+            self.assertEqual(list(provider.discover(other_asset, snapshot_date, snapshot_date)), [])
+
+        self.assertEqual(mocked_get.call_count, 1)
+
+    def test_failed_discovery_is_not_suppressed_by_recent_successful_checkpoint(self):
+        from django.utils import timezone
+        from investments.services.historical_identity_discovery import NSEArchiveAccessError
+
+        class FailingProvider:
+            name = "TEST_RECENT_SUCCESS"
+
+            def discover(self, asset, since, until):
+                raise NSEArchiveAccessError("NSE archive temporarily unavailable")
+
+        checkpoint = SecurityIdentityDiscoveryCheckpoint.objects.create(
+            provider="TEST_RECENT_SUCCESS",
+            scope=f"asset:{self.asset.pk}",
+            last_success_at=timezone.now(),
+            last_window_start=date(2024, 2, 5),
+            last_window_end=date(2024, 2, 5),
+        )
+
+        with self.assertLogs(
+            "investments.services.historical_identity_discovery",
+            level="WARNING",
+        ):
+            result = HistoricalIdentityDiscoveryService.discover_with_providers(
+                self.asset,
+                providers=(FailingProvider(),),
+                since=date(2024, 2, 5),
+                until=date(2024, 2, 5),
+                dry_run=False,
+                force_refresh=False,
+            )
+
+        checkpoint.refresh_from_db()
+        self.assertEqual(result["failures"], 1)
+        self.assertIsNotNone(checkpoint.last_success_at)
+        self.assertIn("temporarily unavailable", checkpoint.last_error)
+
     def test_checkpoint_is_scoped_and_unique(self):
         checkpoint, created = SecurityIdentityDiscoveryCheckpoint.objects.get_or_create(
             provider="TEST", scope=f"asset:{self.asset.pk}")

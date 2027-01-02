@@ -48,12 +48,12 @@ class IdentityProvider:
 
 
 class NSESecurityMasterProvider(IdentityProvider):
-    """Current NSE equity master CSV; its scope is explicitly current-only."""
+    """Current NSE equity master CSV; current-state mapping only."""
     name = "NSE_SECURITY_MASTER"
     URL = "https://archives.nseindia.com/content/equities/EQUITY_L.csv"
 
     def discover(self, asset, since, until):
-        cache_key = "pwms:security-identity:nse-current-master:v1"
+        cache_key = "pwms:security-identity:nse-current-master:v2"
         rows = cache.get(cache_key)
         if rows is None:
             response = requests.get(self.URL, timeout=30, headers={
@@ -75,13 +75,156 @@ class NSESecurityMasterProvider(IdentityProvider):
                 continue
             symbol = str(row.get("SYMBOL") or "").strip().upper()
             name = str(row.get("NAME OF COMPANY") or "").strip()
-            # This feed is current-state data, not historical ISIN evidence.
-            # The pre-existing Asset ISIN is the input; only the exchange symbol
-            # is a newly discovered identifier from this current master row.
             if symbol:
-                yield IdentifierEvidence(asset.pk, "NSE_SYMBOL", symbol, "NSE", None, None,
+                yield IdentifierEvidence(
+                    asset.pk, "NSE_SYMBOL", symbol, "NSE", None, None,
                     self.name, self.URL, "VERIFIED", Decimal("0.98"),
-                    {"coverage": "current-only", "paired_isin": isin, "company_name": name})
+                    {"coverage": "current-only", "paired_isin": isin, "company_name": name},
+                )
+
+
+class NSEHistoricalSecurityMasterProvider(IdentityProvider):
+    """Scrape public dated NSE CM MII masters, storing observations as pending.
+
+    The archive is indexed by trading date. An observation is not proof that
+    its identifier was valid for every day since the previous available file.
+    """
+    name = "NSE_HISTORICAL_MII_MASTER"
+    START_DATE = date(2024, 2, 5)
+    URL_TEMPLATE = "https://nsearchives.nseindia.com/content/cm/NSE_CM_security_{date}.csv.gz"
+
+    @staticmethod
+    def _field(row, *names):
+        normalized = {str(key or "").strip().upper().replace("_", " "): value
+                      for key, value in row.items()}
+        for name in names:
+            value = normalized.get(name.strip().upper().replace("_", " "))
+            if value not in (None, ""):
+                return str(value).strip()
+        return ""
+
+    @classmethod
+    def parse_master(cls, payload):
+        """Parse a gzip CSV MII master. Return normalized rows; reject HTML/errors."""
+        import gzip
+        try:
+            raw = gzip.decompress(payload)
+        except (OSError, EOFError) as exc:
+            raise ValueError("NSE MII security master is not a valid gzip file") from exc
+        text = raw.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            raise ValueError("NSE MII security master has no CSV header")
+        rows = []
+        for source_row in reader:
+            symbol = cls._field(source_row, "SYMBOL", "TckrSymb")
+            isin = cls._field(source_row, "ISIN", "ISIN NUMBER", "ISIN No")
+            series = cls._field(source_row, "SERIES", "SctySrs")
+            name = cls._field(source_row, "NAME OF COMPANY", "FinInstrmNm", "Security Name")
+            status = cls._field(source_row, "STATUS", "Security Status", "Delisting Status")
+            if not (symbol and isin):
+                continue
+            rows.append({
+                "symbol": symbol.upper(),
+                "isin": isin.upper(),
+                "series": series.upper(),
+                "company_name": name,
+                "status": status,
+            })
+        if not rows:
+            raise ValueError("NSE MII security master contained no rows with symbol and ISIN")
+        return rows
+
+    @staticmethod
+    def _trading_dates(since, until):
+        from datetime import timedelta as delta
+        current = max(since, NSEHistoricalSecurityMasterProvider.START_DATE)
+        while current <= until:
+            # Weekends are safely skipped. NSE holidays may return 404 and are
+            # counted as unavailable; archive availability is date-driven.
+            if current.weekday() < 5:
+                yield current
+            current += delta(days=1)
+
+    @staticmethod
+    def _asset_matches(asset, row):
+        asset_isin = str(asset.isin or "").strip().upper()
+        asset_symbol = str(asset.symbol or "").strip().upper()
+        asset_symbol = re.sub(r"\\.(?:NS|BO)$", "", asset_symbol)
+        name = re.sub(r"[^A-Z0-9]", "", str(asset.name or "").upper())
+        row_name = re.sub(r"[^A-Z0-9]", "", row["company_name"].upper())
+        # ISIN is primary. Symbol alone is not sufficient because ticker symbols
+        # can be reused; normalized name is a corroborating check where present.
+        if asset_isin and row["isin"] == asset_isin:
+            return True
+        return bool(asset_symbol and row["symbol"] == asset_symbol and name
+                    and row_name and (name in row_name or row_name in name))
+
+    def discover(self, asset, since, until):
+        import gzip
+        from hashlib import sha256
+        from datetime import date as date_type
+
+        for snapshot_date in self._trading_dates(since, until):
+            date_token = snapshot_date.strftime("%d%m%Y")
+            url = self.URL_TEMPLATE.format(date=date_token)
+            cache_key = f"pwms:security-identity:nse-mii:{date_token}:v1"
+            cached = cache.get(cache_key)
+            if cached is None:
+                response = requests.get(url, timeout=30, headers={
+                    "User-Agent": "Mozilla/5.0 (compatible; PWMS security identity scraper/1.0)",
+                    "Accept": "application/gzip, application/octet-stream, */*",
+                    "Referer": "https://www.nseindia.com/all-reports",
+                })
+                if response.status_code in (403, 404, 410):
+                    logger.info("NSE MII master unavailable for date=%s status=%s",
+                                snapshot_date, response.status_code)
+                    continue
+                response.raise_for_status()
+                payload = response.content
+                parsed = self.parse_master(payload)
+                cached = {
+                    "sha256": sha256(payload).hexdigest(),
+                    "rows": parsed,
+                }
+                cache.set(cache_key, cached, 86400)
+            rows = cached["rows"]
+            for row in rows:
+                if not self._asset_matches(asset, row):
+                    continue
+                # A snapshot is evidence of presence on that date, not a
+                # continuous validity interval and therefore remains PENDING.
+                yield IdentifierEvidence(
+                    asset.pk, "ISIN", row["isin"], "NSE",
+                    snapshot_date, snapshot_date,
+                    self.name, url, "PENDING", Decimal("0.80"),
+                    {
+                        "observation_date": snapshot_date.isoformat(),
+                        "symbol": row["symbol"],
+                        "series": row["series"],
+                        "company_name": row["company_name"],
+                        "status": row["status"],
+                        "snapshot_only": True,
+                        "document_sha256": cached["sha256"],
+                        "coverage_start": self.START_DATE.isoformat(),
+                    },
+                    cached["sha256"],
+                )
+                yield IdentifierEvidence(
+                    asset.pk, "NSE_SYMBOL", row["symbol"], "NSE",
+                    snapshot_date, snapshot_date,
+                    self.name, url, "PENDING", Decimal("0.80"),
+                    {
+                        "observation_date": snapshot_date.isoformat(),
+                        "isin": row["isin"],
+                        "series": row["series"],
+                        "company_name": row["company_name"],
+                        "status": row["status"],
+                        "snapshot_only": True,
+                        "document_sha256": cached["sha256"],
+                    },
+                    cached["sha256"],
+                )
 
 
 class NSDLIssuerSearchProvider(IdentityProvider):
@@ -204,9 +347,9 @@ class NSEFilingEvidenceProvider(IdentityProvider):
 
 
 class HistoricalIdentityDiscoveryService:
-    PROVIDERS = (NSESecurityMasterProvider(), NSEFilingEvidenceProvider(),
-                 TrentHistoricalSplitDocumentProvider(), NSDLIssuerSearchProvider(),
-                 CDSLCurrentMasterProvider())
+    PROVIDERS = (NSESecurityMasterProvider(), NSEHistoricalSecurityMasterProvider(),
+                 NSEFilingEvidenceProvider(), TrentHistoricalSplitDocumentProvider(),
+                 NSDLIssuerSearchProvider(), CDSLCurrentMasterProvider())
 
     @classmethod
     def discover_from_document(cls, *, asset, identifier_type, identifier_value,
@@ -349,7 +492,7 @@ class HistoricalIdentityDiscoveryService:
         for provider in cls.PROVIDERS:
             if exchange and exchange not in {"NSE", "NSDL", "CDSL"}:
                 continue
-            if exchange == "NSE" and provider.name not in {"NSE_SECURITY_MASTER", "NSE_FILING_EVIDENCE"}:
+            if exchange == "NSE" and provider.name not in {"NSE_SECURITY_MASTER", "NSE_HISTORICAL_MII_MASTER", "NSE_FILING_EVIDENCE"}:
                 continue
             if exchange == "NSDL" and provider.name != "NSDL_ISSUER_SEARCH":
                 continue

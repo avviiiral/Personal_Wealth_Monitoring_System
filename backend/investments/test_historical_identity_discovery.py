@@ -175,6 +175,19 @@ class HistoricalIdentityDiscoveryTests(TestCase):
             date(2024, 2, 2), date(2024, 2, 6)))
         self.assertEqual(dates, [date(2024, 2, 5), date(2024, 2, 6)])
 
+    def test_nse_mii_matches_historical_issuer_name_after_symbol_and_isin_change(self):
+        from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
+
+        asset = Asset.objects.create(
+            owner=self.user, family=self.family, name="Reliance Industries Limited",
+            category=AssetCategory.STOCK, symbol="NEWRELIANCE.NS", isin="INE999A01099",
+        )
+        old_observation = {
+            "symbol": "RELIANCE", "isin": "INE002A01018",
+            "series": "EQ", "company_name": "Reliance Industries Limited", "status": "Active",
+        }
+        self.assertTrue(NSEHistoricalSecurityMasterProvider._asset_matches(asset, old_observation))
+
     def test_nse_mii_symbol_match_requires_name_corroboration(self):
         from investments.services.historical_identity_discovery import NSEHistoricalSecurityMasterProvider
 

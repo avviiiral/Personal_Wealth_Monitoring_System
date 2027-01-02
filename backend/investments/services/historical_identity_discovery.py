@@ -117,11 +117,11 @@ class NSEHistoricalSecurityMasterProvider(IdentityProvider):
             raise ValueError("NSE MII security master has no CSV header")
         rows = []
         for source_row in reader:
-            symbol = cls._field(source_row, "SYMBOL", "TckrSymb")
+            symbol = cls._field(source_row, "SYMBOL", "TckrSymb", "Tckr Symb")
             isin = cls._field(source_row, "ISIN", "ISIN NUMBER", "ISIN No")
-            series = cls._field(source_row, "SERIES", "SctySrs")
-            name = cls._field(source_row, "NAME OF COMPANY", "FinInstrmNm", "Security Name")
-            status = cls._field(source_row, "STATUS", "Security Status", "Delisting Status")
+            series = cls._field(source_row, "SERIES", "SctySrs", "Scty Srs")
+            name = cls._field(source_row, "NAME OF COMPANY", "FinInstrmNm", "Fin Instrm Nm", "Security Name")
+            status = cls._field(source_row, "STATUS", "Security Status", "Delisting Status", "Delisting Flag")
             if not (symbol and isin):
                 continue
             rows.append({
